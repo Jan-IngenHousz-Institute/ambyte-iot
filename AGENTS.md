@@ -196,3 +196,7 @@ does not enforce it, only review does.
 - Fleet realities: prod devices each have their own X.509 cert (245 as of Sept 2026); dev bench
   boards share one;
   client ids are `AMBYTE_<MAC>`; ~500 devices/site is the target scale.
+
+## Releases
+
+Releases follow the org standard in [RELEASES.md](https://github.com/Jan-IngenHousz-Institute/.github/blob/main/RELEASES.md), and the `Release standard` check enforces it. Change that page before adding a release pin, gate or mechanism here.
