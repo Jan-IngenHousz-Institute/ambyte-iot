@@ -51,7 +51,10 @@ Suspicion now outlives the boot. `clock_trust` keeps a latch in NVS
 - the RTC calendar is invalid or unreadable,
 - the RTC reads valid but is behind `flash_time`, which then replaces it,
 - OSF and the calendar read disagree, or
-- the clock is behind the high-water mark and the floor is adopted, or
+- the clock is behind the high-water mark and the floor is adopted,
+- the RTC was paused when the boot started (Control_1 STOP set, left by a reset
+  in the middle of an RTC write while the chip stayed powered). The boot
+  restarts it and treats the calendar as invalid until a verified write, or
 - the I2C bus did not come up, so the RTC could not be read at all.
 
 SNTP also sets it when it cannot write the accepted time back into the RTC and
@@ -62,7 +65,10 @@ boot's `suspect` flag does not change, because SNTP has just given it a good
 clock. An operator set that reaches the RTC and fails to verify sets the latch
 too, since the calendar may hold part of the write. Only the setter's
 refusals before the write (a bad date, no RTC this boot, the RTC lock busy)
-leave the latch as it was.
+leave the latch as it was. After an unverified write, hourly readback stays off
+for the rest of the boot. The next boot still loads whatever valid-looking time
+the RTC holds before it checks the latch; with the latch set it reports
+`suspect`, but it runs on that time until SNTP or an operator corrects it.
 
 Two things clear it, both only after the verified time is in the RTC: an SNTP
 sync whose RTC write-back was verified, and a verified operator set (serial `rtc set`,
@@ -144,7 +150,7 @@ flowchart TD
     WN -.->|if online| N
     NR -.->|if online| N
     N[SNTP sync: source sntp,<br/>this boot keeps its suspect flag] --> X{RTC write-back verified?}
-    X -->|yes| V["try to clear latch, readback on"]
+    X -->|yes| V["try to clear latch,<br/>try to restart readback"]
     X -->|no| K["try to set latch, readback off"]
 ```
 
@@ -169,6 +175,15 @@ back again. That is the intended trade: a guessed clock is not reported
 as a known one.
 
 ### Limits
+
+- **A reset between an RTC write and saving its result.** Boot fallbacks are
+  safe: the latch is saved before they reach the RTC. SNTP write-backs and
+  operator sets on a unit whose latch is clear write first and save the
+  outcome after. A reset in between, or an NVS write that fails when the
+  failure is recorded, leaves the latch clear. If the RTC then holds a
+  wrong but valid-looking time ahead of `flash_time` and the high-water mark,
+  the next boot trusts it. Setting the latch before every such write would
+  close this at the cost of two NVS writes per hourly SNTP sync.
 
 - **Units that already trusted a guess.** Firmware before this change never
   wrote the latch. A unit whose RTC already holds a fallback written by older
@@ -217,6 +232,6 @@ covers a register read landing between a failed calendar write and its error
 check, a write that reads back a different time, a read-back that times out or
 finds OSF set, a busy lock, a readback dispatched before a stop, an unverified
 write while readback runs, a failed calendar write leaving the clock stopped,
-and readback started by an operator set after a boot that refused its fallback. `nvs_commit` failures are not injected, and the boot
+an RTC found paused at boot, and readback started by an operator set after a boot that refused its fallback. `nvs_commit` failures are not injected, and the boot
 write ordering, SNTP callback and operator-set wrapper in `app_main.c` are not
 host-tested. A physical power-off retention test has not been run yet.
