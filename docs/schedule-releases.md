@@ -168,7 +168,8 @@ calendar and DST semantics.
 
 Wall-cron due times stay on the scheduler's whole-second grid. The grid is
 anchored to the wall second sampled when the runner starts, so it is whole
-seconds of that sample, not necessarily of true UTC. The next due is projected
+seconds of that sample, not necessarily of true UTC, and it is re-anchored
+after a clock step. The next due is projected
 from the start of the grid second in which the previous run fired, not from the
 fire time itself, so wake latency never carries into the next due. Jobs due in
 the same second therefore become eligible in the same poll and run one after
@@ -185,10 +186,9 @@ sequenceDiagram
     participant B as saturating_flash (*/10 * * * *)
     D->>R: 12:10:00 both due
     Note over R: poll wakes at 12:10:00.007 (wake latency)
+    R->>D: re-arm both from grid second 12:10:00, not .007:<br/>steady_state 12:11:00, saturating_flash 12:20:00
     R->>A: run (about 47 s)
     R->>B: run after A and any job between them in file order
-    A->>D: next due = 12:11:00 (from grid second 12:10:00, not .007)
-    B->>D: next due = 12:20:00
     Note over D: at 12:20:00 both are due in the same poll again
 ```
 
