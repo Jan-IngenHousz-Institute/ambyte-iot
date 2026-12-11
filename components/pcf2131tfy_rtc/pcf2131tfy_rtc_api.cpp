@@ -61,6 +61,14 @@ extern "C" esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3)
     return s_pcf2131.last_error();
 }
 
+extern "C" esp_err_t pcf2131tfy_rtc_get_boot_control3(uint8_t *out_ctrl3)
+{
+    if (out_ctrl3 == nullptr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return s_pcf2131.boot_control3(out_ctrl3) ? ESP_OK : ESP_ERR_INVALID_STATE;
+}
+
 extern "C" esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time)
 {
     if (out_time == NULL) {

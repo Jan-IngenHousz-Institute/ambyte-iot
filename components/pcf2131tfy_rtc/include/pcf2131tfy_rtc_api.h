@@ -24,6 +24,10 @@ esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped);
  * BTSE, BF (switched to battery since last clear), BLF (backup supply low). */
 esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3);
 
+/* Control_3 as read at init, before BF was cleared. BF=1 here means the RTC
+ * ran on its backup supply since the previous clear. */
+esp_err_t pcf2131tfy_rtc_get_boot_control3(uint8_t *out_ctrl3);
+
 esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time);
 clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void);
 

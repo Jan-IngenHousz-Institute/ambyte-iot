@@ -225,30 +225,37 @@ static int cli_print_rtc(void)
     cmd_result_t res = cmd_read_rtc(&now);
     if (res.status != ESP_OK) {
         printf("RTC read error: %s\r\n", res.message);
-        return 1;
+    } else {
+        struct tm tm_now;
+        char now_s[32] = {0};
+        /* RTC calendar + epoch are UTC by contract. localtime_r() made this one
+         * display silently depend on the scheduler's process-global TZ rule even
+         * though the sibling `status` command correctly labels/prints UTC. */
+        gmtime_r(&now, &tm_now);
+        strftime(now_s, sizeof(now_s), "%Y-%m-%d %H:%M:%S", &tm_now);
+        printf("RTC: %s (%lld)\r\n", now_s, (long long)now);
     }
 
-    struct tm tm_now;
-    char now_s[32] = {0};
-    /* RTC calendar + epoch are UTC by contract. localtime_r() made this one
-     * display silently depend on the scheduler's process-global TZ rule even
-     * though the sibling `status` command correctly labels/prints UTC. */
-    gmtime_r(&now, &tm_now);
-    strftime(now_s, sizeof(now_s), "%Y-%m-%d %H:%M:%S", &tm_now);
-    printf("RTC: %s (%lld)\r\n", now_s, (long long)now);
-
-    /* PWRMNG 0b111 disables battery switch-over: the backup supercap is then
-     * never connected and the calendar is lost on every power-off. */
+    /* Printed even when the calendar is invalid: that is when it matters.
+     * PWRMNG 0b110/0b111 disable switch-over, so the calendar dies with VDD.
+     * BF is cleared at init; the boot value shows a switch-over while off. */
     uint8_t c3 = 0;
-    if (pcf2131tfy_rtc_get_control3(&c3) == ESP_OK) {
+    esp_err_t c3_err = pcf2131tfy_rtc_get_control3(&c3);
+    if (c3_err == ESP_OK) {
         const unsigned pwrmng = (c3 >> 5) & 0x7U;
         printf("RTC ctrl3=0x%02x pwrmng=%u switchover=%s bf=%u blf=%u\r\n",
                c3, pwrmng,
-               pwrmng == 7U ? "OFF" : pwrmng == 6U ? "reserved"
-                                    : pwrmng >= 3U ? "direct" : "standard",
+               pwrmng >= 6U ? "OFF" : pwrmng >= 3U ? "direct" : "standard",
                (c3 >> 3) & 1U, (c3 >> 2) & 1U);
+    } else {
+        printf("RTC ctrl3 read error: %s\r\n", esp_err_to_name(c3_err));
     }
-    return 0;
+    uint8_t boot_c3 = 0;
+    if (pcf2131tfy_rtc_get_boot_control3(&boot_c3) == ESP_OK) {
+        printf("RTC at boot: ctrl3=0x%02x bf=%u blf=%u\r\n",
+               boot_c3, (boot_c3 >> 3) & 1U, (boot_c3 >> 2) & 1U);
+    }
+    return res.status == ESP_OK ? 0 : 1;
 }
 
 /* rtc                                  → print current time

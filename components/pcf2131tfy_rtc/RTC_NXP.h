@@ -134,6 +134,9 @@ public:
     void begin(void) override;
     bool oscillator_stop(void) override;
     uint8_t control3(void);
+    /* Control_3 as read in begin(), before int_clear() clears BF: the only
+     * record of a battery switch-over while the unit was off. */
+    bool boot_control3(uint8_t *out) const;
     time_t rtc_time(void) override;
     void set(struct tm *now_tm) override;
 
@@ -159,6 +162,8 @@ protected:
     virtual void _bit_op8(uint8_t reg, uint8_t mask, uint8_t val) = 0;
 
 private:
+    uint8_t _boot_ctrl3 = 0;
+    bool _boot_ctrl3_valid = false;
     const int int_mask_reg[2][2] = {
         {INT_A_MASK1, INT_A_MASK2},
         {INT_B_MASK1, INT_B_MASK2},

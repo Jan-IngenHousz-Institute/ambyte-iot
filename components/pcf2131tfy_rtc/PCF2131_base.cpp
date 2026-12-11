@@ -76,6 +76,10 @@ PCF2131_base::~PCF2131_base()
 void PCF2131_base::begin(void)
 {
     clear_error();
+    const uint8_t c3 = _reg_r(Control_3);
+    _boot_ctrl3_valid = last_error() == ESP_OK;
+    _boot_ctrl3 = _boot_ctrl3_valid ? c3 : 0U;
+    clear_error();
     (void)int_clear();
     if (last_error() != ESP_OK) {
         return;
@@ -101,6 +105,12 @@ uint8_t PCF2131_base::control3(void)
 {
     clear_error();
     return _reg_r(Control_3);
+}
+
+bool PCF2131_base::boot_control3(uint8_t *out) const
+{
+    if (_boot_ctrl3_valid && out != nullptr) *out = _boot_ctrl3;
+    return _boot_ctrl3_valid;
 }
 
 time_t PCF2131_base::rtc_time(void)
