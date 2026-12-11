@@ -507,7 +507,7 @@ esp_err_t clock_trust_refresh_hwm(void) { return ESP_OK; }
 esp_err_t clock_trust_refresh_hwm_at(time_t t) { (void)t; return ESP_OK; }
 esp_err_t clock_trust_set_hwm_authoritative(time_t t) { (void)t; return ESP_OK; }
 void clock_trust_note_sntp(void) {}
-void clock_trust_note_rtc(void) {}
+void clock_trust_note_operator_set(esp_err_t rtc_err) { (void)rtc_err; }
 static const char *g_clock_source = "rtc";
 void h_set_clock_source(const char *s) { g_clock_source = s; }
 void clock_trust_get_status(const char **src, bool *suspect)

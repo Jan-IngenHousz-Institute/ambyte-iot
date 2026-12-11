@@ -1,0 +1,21 @@
+SNTP clears the latch for the next boot; the boot that saw the fallback stays suspect
+Real USB console - 2026-12-11 - bench Ambyte (dev fleet, laptop USB, LiPo fitted)
+69863a0 as committed, normal NTP pool. X1: RTC set behind. X2, X3: restarts.
+Selected lines, prefixed with their line number in each capture file.
+
+--- X1.log
+   3  >>> rtc set 1796922521
+   5  RTC set; RTC: 2026-12-10 17:08:41 (1796922521)
+
+--- X2.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 159  E (6149) clock_trust: CLOCK ROLLBACK: boot clock 1796922540 < high-water 1796994398; adopted durable floor (clock_suspect=true)
+ 211  I (11299) APP_MAIN: SNTP synchronized epoch 1796994547; write-back attempted
+ 280  >>> status
+ 289   - Clock: source sntp, suspect yes
+
+--- X3.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 224  I (12699) APP_MAIN: SNTP synchronized epoch 1796994610; write-back attempted
+ 275  >>> status
+ 284   - Clock: source sntp, suspect no

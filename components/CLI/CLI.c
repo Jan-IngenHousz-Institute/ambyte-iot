@@ -162,6 +162,13 @@ static int cli_cmd_status(int argc, char **argv)
     printf(" - Wi-Fi: %s (provisioned: %s)\r\n",
            wifi_manager_is_connected() ? "connected" : "disconnected",
            provisioned ? "yes" : "no");
+    printf(" - Delivery: %s\r\n", device_commands_delivery_confirmed()
+               ? "confirmed, accepted PUBACK within 15 min"
+               : "not confirmed in the last 15 min");
+    const char *clock_src = "rtc";
+    bool clock_suspect = false;
+    clock_trust_get_status(&clock_src, &clock_suspect);
+    printf(" - Clock: source %s, suspect %s\r\n", clock_src, clock_suspect ? "yes" : "no");
 
     /* STA MAC — board identity (e.g. to spot a duplicate MQTT client ID). */
     const char *mac = device_commands_get_mac();
@@ -218,18 +225,49 @@ static int cli_print_rtc(void)
     cmd_result_t res = cmd_read_rtc(&now);
     if (res.status != ESP_OK) {
         printf("RTC read error: %s\r\n", res.message);
-        return 1;
+    } else {
+        struct tm tm_now;
+        char now_s[32] = {0};
+        /* RTC calendar + epoch are UTC by contract. localtime_r() made this one
+         * display silently depend on the scheduler's process-global TZ rule even
+         * though the sibling `status` command correctly labels/prints UTC. */
+        gmtime_r(&now, &tm_now);
+        strftime(now_s, sizeof(now_s), "%Y-%m-%d %H:%M:%S", &tm_now);
+        printf("RTC: %s (%lld)\r\n", now_s, (long long)now);
     }
 
-    struct tm tm_now;
-    char now_s[32] = {0};
-    /* RTC calendar + epoch are UTC by contract. localtime_r() made this one
-     * display silently depend on the scheduler's process-global TZ rule even
-     * though the sibling `status` command correctly labels/prints UTC. */
-    gmtime_r(&now, &tm_now);
-    strftime(now_s, sizeof(now_s), "%Y-%m-%d %H:%M:%S", &tm_now);
-    printf("RTC: %s (%lld)\r\n", now_s, (long long)now);
-    return 0;
+    /* Printed even when the calendar is invalid: that is when it matters.
+     * PWRMNG 0b110/0b111 disable switch-over, so the calendar dies with VDD.
+     * BF is cleared at init; the boot value shows a switch-over while off. */
+    uint8_t c3 = 0;
+    uint8_t boot_c3 = 0;
+    bool boot_valid = false;
+    const cmd_result_t c3_res = cmd_read_rtc_power(&c3, &boot_c3, &boot_valid);
+    if (c3_res.status == ESP_OK) {
+        const unsigned pwrmng = (c3 >> 5) & 0x7U;
+        printf("RTC ctrl3=0x%02x pwrmng=%u switchover=%s bf=%u blf=%u\r\n",
+               c3, pwrmng,
+               pwrmng >= 6U ? "OFF" : pwrmng >= 3U ? "direct" : "standard",
+               (c3 >> 3) & 1U, (c3 >> 2) & 1U);
+    } else {
+        printf("RTC ctrl3 read error: %s\r\n", esp_err_to_name(c3_res.status));
+    }
+    if (boot_valid) {
+        printf("RTC at boot: ctrl3=0x%02x bf=%u blf=%u\r\n",
+               boot_c3, (boot_c3 >> 3) & 1U, (boot_c3 >> 2) & 1U);
+    }
+    return res.status == ESP_OK ? 0 : 1;
+}
+
+/* Days since 1970-01-01 for a proleptic Gregorian UTC date (no TZ, no mktime). */
+static int64_t cli_days_from_civil(int year, unsigned month, unsigned day)
+{
+    year -= month <= 2;
+    const int era = (year >= 0 ? year : year - 399) / 400;
+    const unsigned yoe = (unsigned)(year - era * 400);
+    const unsigned doy = (153U * (month + (month > 2 ? -3 : 9)) + 2U) / 5U + day - 1U;
+    const unsigned doe = yoe * 365U + yoe / 4U - yoe / 100U + doy;
+    return (int64_t)era * 146097LL + (int64_t)doe - 719468LL;
 }
 
 /* rtc                                  → print current time
@@ -244,11 +282,11 @@ static int cli_cmd_rtc(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "set") != 0) {
-        printf("Usage: rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC)\r\n");
+        printf("Usage: rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC, 2024-2099)\r\n");
         return 1;
     }
 
-    struct tm tm_utc = {0};
+    int64_t epoch_utc = 0;
 
     if (argc == 3) {
         /* rtc set <epoch_seconds> */
@@ -258,8 +296,7 @@ static int cli_cmd_rtc(int argc, char **argv)
             printf("rtc set: invalid epoch '%s'\r\n", argv[2]);
             return 1;
         }
-        const time_t t = (time_t)epoch;
-        gmtime_r(&t, &tm_utc);
+        epoch_utc = epoch;
     } else if (argc == 4) {
         /* rtc set <YYYY-MM-DD> <HH:MM:SS> (UTC) */
         int y = 0, mo = 0, d = 0, h = 0, mi = 0, s = 0;
@@ -268,28 +305,31 @@ static int cli_cmd_rtc(int argc, char **argv)
             printf("rtc set: bad date/time; expected <YYYY-MM-DD> <HH:MM:SS>\r\n");
             return 1;
         }
-        if (y < 2000 || y > 2099 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
+        if (y < 2024 || y > 2099 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
             h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59) {
             printf("rtc set: value out of range\r\n");
             return 1;
         }
-        tm_utc.tm_year = y - 1900;
-        tm_utc.tm_mon  = mo - 1;
-        tm_utc.tm_mday = d;
-        tm_utc.tm_hour = h;
-        tm_utc.tm_min  = mi;
-        tm_utc.tm_sec  = s;
+        static const uint8_t month_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        const bool leap = (y % 4 == 0) && ((y % 100 != 0) || (y % 400 == 0));
+        if (d > month_days[mo - 1] + (mo == 2 && leap ? 1 : 0)) {
+            printf("rtc set: no such date\r\n");
+            return 1;
+        }
+        epoch_utc = cli_days_from_civil(y, (unsigned)mo, (unsigned)d) * 86400LL
+                    + h * 3600LL + mi * 60LL + s;
     } else {
-        printf("Usage: rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC)\r\n");
+        printf("Usage: rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC, 2024-2099)\r\n");
         return 1;
     }
 
-    const esp_err_t err = pcf2131tfy_rtc_set_time(&tm_utc);
-    if (err != ESP_OK) {
-        printf("rtc set failed: %s\r\n", esp_err_to_name(err));
+    /* Through device_commands, whose injected setter writes, verifies and
+     * records the clock's trust under one RTC lock. */
+    const cmd_result_t set_res = cmd_set_rtc(epoch_utc);
+    if (set_res.status != ESP_OK) {
+        printf("rtc set failed: %s\r\n", set_res.message);
         return 1;
     }
-    clock_trust_note_rtc();
     printf("RTC set; ");
     return cli_print_rtc();
 }
@@ -789,6 +829,7 @@ static bool selftest_rtc(void)
     const bool tick_ok = r1 && r2 && (t2 > t1);
 
     const bool pass = ready && tick_ok;
+    /* osf=1 also for a calendar found paused at boot (see the RTC API). */
     printf("TEST rtc %s ready=%d osf=%d tick=%s epoch=%lld t=%lldms\r\n",
            pass ? "PASS" : "FAIL", ready ? 1 : 0, osf ? 1 : 0,
            tick_ok ? "ok" : "fail", (long long)t2,
@@ -2358,7 +2399,7 @@ static esp_err_t cli_register_commands(void)
     };
     static const esp_console_cmd_t rtc_cmd = {
         .command = "rtc",
-        .help = "rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS> (UTC)",
+        .help = "rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS> (UTC, 2024-2099)",
         .func = cli_cmd_rtc,
     };
     static const esp_console_cmd_t vin_limit_cmd = {

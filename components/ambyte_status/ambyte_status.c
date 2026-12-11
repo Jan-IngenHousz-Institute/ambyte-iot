@@ -177,7 +177,7 @@ static void blink_task(void *arg)
     for (;;) {
         const bool sd   = blink_probe(s_blink.sd_mounted,        true);
         const bool prov = blink_probe(s_blink.provisioned,       false);
-        const bool wifi = blink_probe(s_blink.wifi_connected,    false);
+        const bool sent = blink_probe(s_blink.delivery_confirmed, false);
         const bool run  = blink_probe(s_blink.script_running,    false);
         const bool ext  = blink_probe(s_blink.on_external_power, true);
         const uint32_t mv = (s_blink.battery_mv != NULL) ? s_blink.battery_mv() : 0;
@@ -197,9 +197,9 @@ static void blink_task(void *arg)
         } else if (!prov) {
             r = 100; b = 100;                       /* purple */
         } else if (run) {
-            if (wifi) g = 100; else b = 100;        /* green / blue */
+            if (sent) g = 100; else b = 100;        /* green / blue */
         } else {
-            if (wifi) { r = 100; g = 100; b = 100; }/* white */
+            if (sent) { r = 100; g = 100; b = 100; }/* white */
             else      { r = 100; g = 100; }         /* yellow */
         }
         if (dim) {
