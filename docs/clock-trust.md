@@ -59,12 +59,14 @@ read it back (a failed write, a read-back that differs from the written time,
 OSF on read-back, or an RTC that is unavailable this boot): what the RTC holds
 is then unverified. This sets only the latch for the next boot. The running
 boot's `suspect` flag does not change, because SNTP has just given it a good
-clock. An operator set that writes the RTC and fails to verify sets the latch
-too, since the calendar may hold part of the write.
+clock. An operator set that reaches the RTC and fails to verify sets the latch
+too, since the calendar may hold part of the write. Only the setter's
+refusals before the write (a bad date, no RTC this boot, the RTC lock busy)
+leave the latch as it was.
 
 Two things clear it, both only after the verified time is in the RTC: an SNTP
 sync whose RTC write-back was verified, and a verified operator set (serial `rtc set`,
-which the flash GUI uses, or MQTT `set_time`).
+which the flash GUI uses, or MQTT `set_time`; both accept 2024 to 2099).
 
 ```mermaid
 stateDiagram-v2
@@ -93,19 +95,23 @@ still there until the correction does. The boot therefore:
    is disabled, so the stale calendar cannot come back;
 4. starts SNTP only after step 2, even if Wi-Fi had an address earlier, and
    only from one caller. A start deferred until then runs only if the same
-   Wi-Fi link is still up and has an address; a disconnect cancels it and the
-   next address starts SNTP.
+   Wi-Fi link is still the current one and has had an address (`GOT_IP`)
+   since its last disconnect; a disconnect cancels it and the next `GOT_IP`
+   starts SNTP. A DHCP lease lost without a disconnect is not detected.
 
 When SNTP syncs, the system clock takes the new time and the source becomes
 `sntp` straight away. The latch is cleared only if the RTC write-back is
 verified and the clear reaches NVS. A write-back counts as verified when the
 calendar reads back at the written second, or up to two seconds later. Any
 other result sets the latch and stops the hourly RTC readback until a verified
-RTC write (SNTP or an operator set) starts it again. A boot that kept its
-fallback out of the RTC also leaves readback off until such a write.
+RTC write (SNTP or an operator set) starts it again, if its timer can be
+started. An operator set that reaches the RTC and does not verify stops readback
+the same way. A boot that kept its fallback out of the RTC also leaves readback
+off until such a write.
 
-Every RTC access goes through one lock: reads, writes, the hourly readback, and
-the CLI's register reads. SNTP holds it from its system-clock step through the
+Every access to the RTC chip goes through one lock: reads, writes, the hourly
+readback, and the CLI's register reads. The `RTC at boot` line comes from a
+copy taken at init. SNTP holds it from its system-clock step through the
 write-back and the latch update, and an operator set holds it from the write
 through the latch update, so neither can land inside the other. A readback that
 was already dispatched when SNTP stopped it checks, under the lock, that
@@ -208,8 +214,9 @@ covers SNTP without a verified RTC write-back and each operator-set outcome.
 `tests/test_rtc_api.py` runs the production RTC API and PCF2131 driver against
 fake registers, a fake lock that can act as a second task, and a fake timer. It
 covers a register read landing between a failed calendar write and its error
-check, a write that reads back a different time, a busy lock, a readback
-dispatched before a stop, and readback started by an operator set after a boot
-that refused its fallback. `nvs_commit` failures are not injected, and the boot
+check, a write that reads back a different time, a read-back that times out or
+finds OSF set, a busy lock, a readback dispatched before a stop, an unverified
+write while readback runs, a failed calendar write leaving the clock stopped,
+and readback started by an operator set after a boot that refused its fallback. `nvs_commit` failures are not injected, and the boot
 write ordering, SNTP callback and operator-set wrapper in `app_main.c` are not
 host-tested. A physical power-off retention test has not been run yet.
