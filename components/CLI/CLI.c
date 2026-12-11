@@ -829,6 +829,7 @@ static bool selftest_rtc(void)
     const bool tick_ok = r1 && r2 && (t2 > t1);
 
     const bool pass = ready && tick_ok;
+    /* osf=1 also for a calendar found paused at boot (see the RTC API). */
     printf("TEST rtc %s ready=%d osf=%d tick=%s epoch=%lld t=%lldms\r\n",
            pass ? "PASS" : "FAIL", ready ? 1 : 0, osf ? 1 : 0,
            tick_ok ? "ok" : "fail", (long long)t2,

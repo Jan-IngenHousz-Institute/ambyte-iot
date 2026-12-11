@@ -137,7 +137,7 @@ public:
     /* Control_3 as read in begin(), before int_clear() clears BF: the only
      * record of a battery switch-over while the unit was off. */
     bool boot_control3(uint8_t *out) const;
-    /* Control_1 STOP was set in begin(), which restarted the clock. */
+    /* Control_1 STOP was set in begin(); the clock stays paused until set(). */
     bool stopped_at_boot(void) const;
     /* UTC calendar to epoch with the chip's 2000..2099 rules; false if invalid. */
     static bool calendar_to_epoch(const struct tm *value, time_t *out);

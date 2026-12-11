@@ -21,8 +21,8 @@ static uint32_t s_sync_period_s = 0;
  * s_readback_enabled under this lock. */
 static SemaphoreHandle_t s_lock = nullptr;
 static bool s_readback_enabled = false;
-/* The RTC was paused at boot (Control_1 STOP): its calendar did not advance,
- * so it reads as invalid until a verified write replaces it. */
+/* The RTC was paused at boot (Control_1 STOP, left set until a write): its
+ * calendar did not advance, so it reads as invalid until a verified write. */
 static bool s_calendar_stale = false;
 
 #define RTC_LOCK_WAIT_MS 1000
@@ -85,7 +85,7 @@ extern "C" esp_err_t pcf2131tfy_rtc_init(void)
     s_calendar_stale = s_rtc_ready && s_pcf2131.stopped_at_boot();
     (void)xSemaphoreGiveRecursive(s_lock);
     if (s_calendar_stale) {
-        ESP_LOGW(TAG, "RTC was paused at boot (STOP set); restarted, calendar treated as invalid");
+        ESP_LOGW(TAG, "RTC was paused at boot (STOP set); calendar treated as invalid until set");
     }
 
     if (err != ESP_OK) {

@@ -15,9 +15,12 @@ esp_err_t pcf2131tfy_rtc_init(void);
 
 bool pcf2131tfy_rtc_is_ready(void);
 
-/* Read the PCF2131 seconds-register oscillator-stop flag without clearing it.
- * The flag is a trust signal, not merely a readiness bit: boot telemetry keeps
- * evidence that the RTC stopped even when a later fallback write clears it. */
+/* True if the seconds-register oscillator-stop flag is set (read without
+ * clearing it), or if the RTC was found paused at boot (Control_1 STOP) and no
+ * verified write has replaced its calendar. Either way the calendar is not a
+ * running clock. A trust signal, not merely a readiness bit: boot telemetry
+ * keeps evidence that the RTC stopped even when a later fallback write clears
+ * it. */
 esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped);
 
 /* Read Control_3 without changing it: PWRMNG[7:5] (battery switch-over mode),
@@ -29,7 +32,7 @@ esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3);
 esp_err_t pcf2131tfy_rtc_get_boot_control3(uint8_t *out_ctrl3);
 
 /* ESP_ERR_INVALID_STATE also while the calendar is stale: the RTC was paused
- * at boot (Control_1 STOP, restarted by init) and no verified write has
+ * at boot (Control_1 STOP, left set by init) and no verified write has
  * replaced the time it froze at. get_oscillator_stopped reports it as stopped. */
 esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time);
 clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void);

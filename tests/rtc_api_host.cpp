@@ -193,7 +193,8 @@ static void test_init_after_paused_rtc(void)
     CHECK(pcf2131tfy_rtc_init() == ESP_OK);
     CHECK(pcf2131tfy_rtc_is_ready());
     CHECK((g_regs[PCF2131_base::Control_3] & 0xE0) == 0);
-    CHECK((g_regs[PCF2131_base::Control_1] & 0x20) == 0);
+    /* Left paused: the evidence must survive until the boot latches it. */
+    CHECK((g_regs[PCF2131_base::Control_1] & 0x20) != 0);
 
     time_t now = 0;
     CHECK(pcf2131tfy_rtc_get_time(&now) == ESP_ERR_INVALID_STATE);
@@ -203,6 +204,15 @@ static void test_init_after_paused_rtc(void)
     const int calls = g_settimeofday_calls;
     CHECK(pcf2131tfy_rtc_sync_system_clock() == ESP_ERR_INVALID_STATE);
     CHECK(g_settimeofday_calls == calls);
+
+    /* Review round 6: a second reset before the boot guard latched it. The
+     * next init must still see the pause. */
+    CHECK(pcf2131tfy_rtc_init() == ESP_OK);
+    CHECK((g_regs[PCF2131_base::Control_1] & 0x20) != 0);
+    CHECK(pcf2131tfy_rtc_get_time(&now) == ESP_ERR_INVALID_STATE);
+    osf = false;
+    CHECK(pcf2131tfy_rtc_get_oscillator_stopped(&osf) == ESP_OK);
+    CHECK(osf);
 }
 
 static void test_verified_write(void)
@@ -442,6 +452,7 @@ int main(void)
     CHECK(g_timers_created == 0);
     CHECK(!pcf2131tfy_rtc_periodic_sync_enabled());
     test_verified_write();
+    CHECK((g_regs[PCF2131_base::Control_1] & 0x20) == 0);
     bool osf = true;
     CHECK(pcf2131tfy_rtc_get_oscillator_stopped(&osf) == ESP_OK);
     CHECK(!osf);
