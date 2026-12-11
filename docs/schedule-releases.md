@@ -166,25 +166,30 @@ Regular seconds-first cron grids are armed on monotonic deadlines, so small RTC
 corrections do not stretch acquisition cadence. Five-field cron retains normal
 calendar and DST semantics.
 
-Wall-cron due times stay on the whole-second grid. The next due is projected
-from the start of the wall second in which the previous run fired, not from the
+Wall-cron due times stay on the scheduler's whole-second grid. The grid is
+anchored to the wall second sampled when the runner starts, so it is whole
+seconds of that sample, not necessarily of true UTC. The next due is projected
+from the start of the grid second in which the previous run fired, not from the
 fire time itself, so wake latency never carries into the next due. Jobs due in
-the same second therefore share one instant and run in file order. Before
+the same second therefore become eligible in the same poll and run one after
+another in file order; a later job starts when the earlier ones finish. Before
 December 2026 each run added its latency, and jobs drifted apart until the
-offset wrapped: a `*/10` saturating flash meant to run beside an every-minute
-`steady_state` ran 3 s or 50 s away from it.
+offset wrapped: a `*/10` saturating flash meant to run in the same minute as an
+every-minute `steady_state` ran 3 s or 50 s apart from it.
 
 ```mermaid
 sequenceDiagram
-    participant D as Due grid (wall seconds)
+    participant D as Due grid (anchored seconds)
+    participant R as Runner poll
     participant A as steady_state (* * * * *)
     participant B as saturating_flash (*/10 * * * *)
-    D->>A: 12:10:00 due
-    D->>B: 12:10:00 due
-    Note over A,B: both fire at 12:10:00.007 (wake latency)
-    A->>D: next due = 12:11:00 (from second 12:10:00, not .007)
+    D->>R: 12:10:00 both due
+    Note over R: poll wakes at 12:10:00.007 (wake latency)
+    R->>A: run (about 47 s)
+    R->>B: run after A and any job between them in file order
+    A->>D: next due = 12:11:00 (from grid second 12:10:00, not .007)
     B->>D: next due = 12:20:00
-    Note over A,B: at 12:20:00 both are due in the same second again
+    Note over D: at 12:20:00 both are due in the same poll again
 ```
 
 Cron is an orchestration clock, not a real-time sample loop. Rates above 1 Hz

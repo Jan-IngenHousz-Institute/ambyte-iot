@@ -670,7 +670,7 @@ non-negative integers.
 | | `boot_count` | integer | NVS boot counter, incremented once per boot; `0` = counter unavailable (NVS error). Additive. |
 | `crash` | see §9.5 | object | Summary of the stored coredump. Additive. |
 | `clock` | `source` | string enum | `clock_src`; `rtc`, `hwm` (persisted high-water mark), or `sntp`. Unknown future values are preserved. |
-| | `suspect` | boolean | `clock_suspect`; wall clock may be wrong. Set when the boot clock did not come from a valid RTC calendar or the high-water floor was adopted, and kept across restarts (NVS `time_trust/unverified`) until SNTP or an operator set; a boot that saw it stays suspect until it restarts. |
+| | `suspect` | boolean | `clock_suspect`; wall clock may be wrong. Set when the boot clock is a guess (RTC calendar invalid or behind `flash_time`, OSF/read disagreement, or the high-water floor adopted), and kept across restarts (NVS `time_trust/unverified`) until an SNTP sync written back to the RTC or an operator set; a boot that saw it stays suspect until it restarts. See [clock-trust.md](clock-trust.md). |
 | `software` | `firmware` | string | `app_version`; running Ambyte firmware version. |
 | | `script_sha256` | 64-char lowercase hex string | Digest of the active schedule file. |
 | | `script_version` | string | Independently released schedule version. |

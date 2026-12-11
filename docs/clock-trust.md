@@ -10,80 +10,130 @@ combined.
    Control_3 PWRMNG[7:5] to `0b111`, which disables battery switch-over. The
    driver never changed it, so the calendar lived only as long as VDD. The bench
    board read `ctrl3=0xe0` before this fix.
-2. **A fallback clock became trusted on the next restart.** When a boot fell
-   back (RTC calendar invalid, or a calendar behind the persisted high-water
-   mark), the firmware marked the clock suspect for that boot only. It then
-   wrote the fallback time into the RTC, so the next boot read a valid calendar
-   and reported `source rtc, suspect no`.
+2. **A fallback clock became trusted on the next restart.** The firmware marked
+   the clock suspect only when it adopted the persisted high-water floor or when
+   the RTC's oscillator-stop flag (OSF) disagreed with the calendar read, and
+   only for that boot. An invalid calendar filled in from the firmware's build
+   time (`flash_time`) was not marked at all. The fallback was then written
+   into the RTC, so the next boot read a valid calendar and reported
+   `source rtc, suspect no`.
 
 ## RTC switch-over
 
 `PCF2131_base::begin()` now writes PWRMNG `0b000` (standard switch-over with
-battery-low detection) on every boot and keeps the other Control_3 bits. The
-register itself survives only while VDD or the backup supply holds, so writing
-it once at the factory is not enough.
+battery-low detection) on every boot. The register itself survives only while
+VDD or the backup supply holds, so writing it once at the factory is not
+enough. The write keeps the other Control_3 bits, but the existing interrupt
+clear in `begin()` resets BF (the switch-over flag) just before it, so the
+driver keeps a copy of Control_3 as it read at boot.
 
-`rtc` on the CLI prints the register:
+`rtc` on the CLI prints the live register and the boot copy, also when the
+calendar itself is invalid. For example, after a power-off that the backup
+supply bridged:
 
 ```text
+RTC: 2026-12-11 09:57:10 (1796983030)
 RTC ctrl3=0x00 pwrmng=0 switchover=standard bf=0 blf=0
+RTC at boot: ctrl3=0x08 bf=1 blf=0
 ```
 
-`switchover=OFF` (`pwrmng=7`) on a unit means it runs firmware without this fix,
-or the write failed. `bf` is the battery switch-over flag and `blf` the
-battery-low flag.
+`switchover=OFF` (`pwrmng` 6 or 7) means the unit runs firmware without this
+fix, or the write failed. `bf=1` in the boot line means the RTC ran on its
+backup supply since the previous boot. `blf` is the backup-low flag and can
+legitimately be 1, so check the PWRMNG bits, not the whole byte.
 
 ## The unverified latch
 
 Suspicion now outlives the boot. `clock_trust` keeps a latch in NVS
-(`time_trust/unverified`). Any fallback sets it; only SNTP or an explicit
-operator set (`rtc set`, MQTT `set_time`) clears it.
+(`time_trust/unverified`). The boot sets it whenever its clock is a guess:
+
+- the RTC calendar is invalid or unreadable,
+- the RTC reads valid but is behind `flash_time`, which then replaces it,
+- OSF and the calendar read disagree, or
+- the clock is behind the high-water mark and the floor is adopted.
+
+Two things clear it, both only after the verified time is in the RTC: an SNTP
+sync whose RTC write-back succeeded, and an operator set (serial `rtc set`,
+which the flash GUI uses, or MQTT `set_time`).
 
 ```mermaid
 stateDiagram-v2
     [*] --> Verified
-    Verified --> Unverified: boot with an invalid RTC calendar,<br/>OSF/read disagreement,<br/>or high-water floor adopted
+    Verified --> Unverified: boot clock is a guess<br/>(invalid RTC, flash_time, OSF disagreement,<br/>or high-water floor adopted)
     Unverified --> Unverified: restart<br/>(RTC now reads valid, still suspect)
-    Unverified --> Verified: SNTP sync or operator set<br/>(cleared for the next boot)
+    Unverified --> Verified: SNTP written back to the RTC,<br/>or operator set (for the next boot)
     Verified --> Verified: restart with a valid RTC
 ```
 
 A boot that started suspect stays suspect until it restarts, even after SNTP
-corrects it: data stamped before the correction is not trustworthy, and
-`suspect` describes the boot. The next boot starts clean.
+or an operator corrects it: data stamped before the correction is not
+trustworthy, and `suspect` describes the boot. The next boot starts clean.
+
+### Order of writes
+
+The latch is only useful if it is in NVS before a guess reaches the RTC, and
+still there until the correction does. The boot therefore:
+
+1. reads the RTC and puts it, or `flash_time`, into the system clock only;
+2. runs the trust guard, which sets the latch and may adopt the floor;
+3. writes the fallback into the RTC only if the latch is known to be in NVS.
+   Otherwise the fallback stays in the system clock and the hourly RTC readback
+   is disabled, so the stale calendar cannot come back;
+4. starts SNTP only after step 2, even if Wi-Fi had an address earlier.
+
+When SNTP syncs, the latch is cleared after the RTC write-back succeeds. If the
+write-back fails, the latch stays and the hourly RTC readback stops.
 
 ```mermaid
 flowchart TD
-    A[boot] --> B{RTC calendar valid<br/>and OSF agrees?}
-    B -->|no| S[suspect, set latch]
+    A[boot] --> B{RTC calendar valid,<br/>not behind flash_time,<br/>and OSF agrees?}
+    B -->|no| S["the clock is a guess<br/>(flash_time, if used, goes into<br/>the system clock only)"]
     B -->|yes| C{latch set in NVS?}
     C -->|yes, or unreadable| S2[suspect, source rtc]
-    C -->|no| D{clock below<br/>high-water mark?}
-    S --> D
+    C -->|no| D
+    S --> L[suspect, set latch]
+    L --> D{clock below<br/>high-water mark?}
     S2 --> D
     D -->|yes| H[adopt floor: source hwm, suspect, set latch]
-    D -->|no| R[keep RTC time]
-    H --> N{SNTP sync this boot?}
-    R --> N
+    D -->|no| R[keep the clock]
+    H --> W{fallback to write<br/>and latch durable?}
+    R --> W
+    W -->|durable| WR[write fallback into the RTC]
+    W -->|not durable| WN["keep it in the system clock,<br/>disable hourly RTC readback"]
+    WR --> N{SNTP sync and<br/>RTC write-back OK?}
+    WN --> N
     N -->|yes| V["source sntp, clear latch<br/>(this boot keeps its suspect flag)"]
     N -->|no| K[latch stays for the next boot]
 ```
 
-The latch is written only on transitions. A failed write keeps the RAM copy
-unchanged, so the next boot guard or the next SNTP sync retries it. An
-unreadable latch counts as set.
+The RAM copy of the latch has three states: set, clear and unknown. A failed
+read or write makes it unknown, and the next set or clear then always goes to
+NVS. An unreadable latch counts as set for the boot.
 
 ### What a suspect clock changes
 
-- Telemetry reports `health.clock.suspect: true` (see
-  [mqtt-payload.md](mqtt-payload.md)).
-- Power protection treats the clock as not valid and orders brownouts by boot
-  count instead of UTC (see [power-protect.md](power-protect.md)).
+- Telemetry reports `health.clock.suspect: true` for the whole boot, including
+  after SNTP or an operator set (see [mqtt-payload.md](mqtt-payload.md)).
+- Power protection treats an RTC or high-water clock that is suspect as not
+  valid and orders brownouts by boot count instead of UTC. Once SNTP syncs, the
+  clock is valid for power protection even though telemetry still reports
+  suspect (see [power-protect.md](power-protect.md)).
 - Uploads are not blocked. `sync_runner` needs only a clock past 2024.
 
 A unit whose network blocks NTP keeps reporting suspect after a fallback until
 an operator sets the time. That is the intended trade: a guessed clock is not
 reported as a known one.
+
+### Limits
+
+- **Units that already trusted a guess.** Firmware before this change never
+  wrote the latch. A unit that is already running from a fallback written into
+  its RTC, with no newer high-water mark, upgrades to `suspect: false`. Verify
+  the clock on such units (SNTP or an operator set) instead of relying on the
+  flag, and treat their earlier data as the field analysis found it.
+- **An operator set cannot lower a future high-water mark.** Only SNTP may
+  lower it. A unit whose floor ran ahead and is corrected by hand re-adopts the
+  floor, and re-latches, on its next offline boot.
 
 ## Checking a unit
 
@@ -101,13 +151,15 @@ sequence on the bench board:
 
 | Step | Build | Result |
 | --- | --- | --- |
-| Before the RTC fix | this branch without the PWRMNG write | `ctrl3=0xe0 pwrmng=7 switchover=OFF` |
-| After the RTC fix | this branch | `ctrl3=0x00 pwrmng=0 switchover=standard` |
-| RTC set ~20 h behind, restart, no NTP | test build with an unreachable NTP server | `CLOCK ROLLBACK ... adopted durable floor`, `source hwm, suspect yes` |
+| Before the RTC fix | first revision of this change, without the PWRMNG write | `ctrl3=0xe0 pwrmng=7 switchover=OFF` |
+| After the RTC fix | first revision | `ctrl3=0x00 pwrmng=0 switchover=standard` |
+| RTC set ~20 h behind, restart, no NTP | first revision with an unreachable NTP server | `CLOCK ROLLBACK ... adopted durable floor`, `source hwm, suspect yes` |
 | Restart again, no NTP | same | latch warning, `source rtc, suspect yes` (before the fix: `suspect no`) |
-| RTC set behind, restart with NTP | this branch | rollback, then SNTP: `source sntp, suspect yes` |
-| Restart | this branch | `source sntp, suspect no`: the latch was cleared |
+| RTC set behind, restart with NTP | first revision | rollback, then SNTP: `source sntp, suspect yes` |
+| Restart | first revision | `source sntp, suspect no`: the latch was cleared |
 
 The host test `tests/test_clock_trust.py` replays the AIKO sequence against a
-fake NVS. A physical power-off retention test (VDD removed for over an hour)
-has not been run yet: the bench board has a LiPo that keeps VDD up.
+fake NVS and covers each persistence failure: a latch write that fails or times
+out, an unreadable latch that is later cleared, SNTP without an RTC
+write-back, and a failed clear. The write ordering in `app_main.c` is not
+host-tested. A physical power-off retention test has not been run yet.

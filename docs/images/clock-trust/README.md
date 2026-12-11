@@ -16,7 +16,11 @@ unchanged. No line was written to stand in for missing evidence.
 
 All builds report `flash-gui-v0.2.32-dirty`: `git describe` picks up the
 flash-gui tag, and `-dirty` means the branch's changes were not yet committed
-when it was built. The sources match this PR's commits.
+when it was built. The normal build's sources match the PR's first revision
+(79c25a3); the two variants differ from it only as the table says. The review
+round that followed changed the order of the latch and RTC writes, deferred
+SNTP until after the boot guard, and added the boot copy of Control_3. These
+captures predate that round and were not repeated.
 
 | Image | Firmware | What it shows |
 |---|---|---|
