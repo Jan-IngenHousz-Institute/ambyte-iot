@@ -75,7 +75,15 @@ PCF2131_base::~PCF2131_base()
 
 void PCF2131_base::begin(void)
 {
+    /* STOP set at boot: a reset landed between set()'s STOP and its restart,
+     * with the chip still powered. The calendar then holds a time that did
+     * not advance, and OSF is clear because the write cleared it. */
     clear_error();
+    const uint8_t c1 = _reg_r(Control_1);
+    if (last_error() != ESP_OK) {
+        return;
+    }
+    _boot_stopped = (c1 & 0x20U) != 0U;
     const uint8_t c3 = _reg_r(Control_3);
     _boot_ctrl3_valid = last_error() == ESP_OK;
     _boot_ctrl3 = _boot_ctrl3_valid ? c3 : 0U;
@@ -92,6 +100,9 @@ void PCF2131_base::begin(void)
      * The register itself only survives while VDD or the supercap holds, so
      * every boot writes it. */
     _bit_op8(Control_3, static_cast<uint8_t>(~0xE0U), 0x00U);
+    if (_boot_stopped && last_error() == ESP_OK) {
+        _bit_op8(Control_1, static_cast<uint8_t>(~0x20U), 0x00U);
+    }
 }
 
 bool PCF2131_base::oscillator_stop(void)
@@ -105,6 +116,11 @@ uint8_t PCF2131_base::control3(void)
 {
     clear_error();
     return _reg_r(Control_3);
+}
+
+bool PCF2131_base::stopped_at_boot(void) const
+{
+    return _boot_stopped;
 }
 
 bool PCF2131_base::calendar_to_epoch(const struct tm *value, time_t *out)

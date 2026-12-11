@@ -21,6 +21,9 @@ static uint32_t s_sync_period_s = 0;
  * s_readback_enabled under this lock. */
 static SemaphoreHandle_t s_lock = nullptr;
 static bool s_readback_enabled = false;
+/* The RTC was paused at boot (Control_1 STOP): its calendar did not advance,
+ * so it reads as invalid until a verified write replaces it. */
+static bool s_calendar_stale = false;
 
 #define RTC_LOCK_WAIT_MS 1000
 
@@ -79,7 +82,11 @@ extern "C" esp_err_t pcf2131tfy_rtc_init(void)
     s_pcf2131.begin();
     const esp_err_t err = s_pcf2131.last_error();
     s_rtc_ready = (err == ESP_OK);
+    s_calendar_stale = s_rtc_ready && s_pcf2131.stopped_at_boot();
     (void)xSemaphoreGiveRecursive(s_lock);
+    if (s_calendar_stale) {
+        ESP_LOGW(TAG, "RTC was paused at boot (STOP set); restarted, calendar treated as invalid");
+    }
 
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "RTC init backend failed: %s", esp_err_to_name(err));
@@ -111,7 +118,8 @@ extern "C" esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped)
         return ESP_ERR_INVALID_ARG;
     }
     esp_err_t err = ESP_OK;
-    RTC_LOCKED(*out_stopped = s_pcf2131.oscillator_stop());
+    /* A calendar paused at boot is reported like a stopped oscillator. */
+    RTC_LOCKED(*out_stopped = s_pcf2131.oscillator_stop() || s_calendar_stale);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "RTC oscillator-stop read failed: %s", esp_err_to_name(err));
     }
@@ -136,27 +144,37 @@ extern "C" esp_err_t pcf2131tfy_rtc_get_boot_control3(uint8_t *out_ctrl3)
     return s_pcf2131.boot_control3(out_ctrl3) ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
+/* Caller holds the lock. Reads the chip regardless of s_calendar_stale. */
+static esp_err_t read_calendar_locked(time_t *out_time)
+{
+    const time_t now = s_pcf2131.time(out_time);
+    const esp_err_t err = s_pcf2131.last_error();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "RTC read failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    if (now == (time_t)(-1)) {
+        ESP_LOGW(TAG, "pcf2131tfy_rtc_get_time returned invalid value");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 extern "C" esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time)
 {
     if (out_time == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-
-    time_t now = (time_t)(-1);
-    esp_err_t err = ESP_OK;
-    RTC_LOCKED(now = s_pcf2131.time(out_time));
-
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "RTC read failed: %s", esp_err_to_name(err));
-        return err;
+    if (!s_rtc_ready) {
+        return ESP_ERR_INVALID_STATE;
     }
-
-    if (now == (time_t)(-1)) {
-        ESP_LOGW(TAG, "pcf2131tfy_rtc_get_time returned invalid value");
-        return ESP_FAIL;
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return ESP_ERR_TIMEOUT;
     }
-
-    return ESP_OK;
+    const esp_err_t err = s_calendar_stale ? ESP_ERR_INVALID_STATE
+                                           : read_calendar_locked(out_time);
+    pcf2131tfy_rtc_readback_release();
+    return err;
 }
 
 extern "C" clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void)
@@ -191,7 +209,7 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
     time_t got = 0;
     if (err == ESP_OK) {
         /* Read back, which also proves the oscillator-stop flag cleared. */
-        err = pcf2131tfy_rtc_get_time(&got);
+        err = read_calendar_locked(&got);
     }
     if (err == ESP_OK && (got < want || got - want > RTC_READBACK_SLACK_S)) {
         ESP_LOGW(TAG, "RTC read back %lld after writing %lld",
@@ -206,6 +224,7 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
     }
     if (err == ESP_OK) {
         /* A verified calendar makes hourly readback safe again. */
+        s_calendar_stale = false;
         enable_readback_locked();
     } else {
         /* The write reached the chip and was not verified: the calendar may

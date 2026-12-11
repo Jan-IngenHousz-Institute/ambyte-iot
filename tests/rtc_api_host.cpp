@@ -182,12 +182,27 @@ static void test_no_lock_means_no_rtc(void)
     g_alloc_fail = false;
 }
 
-static void test_init(void)
+/* Boot after a reset between set()'s STOP and its restart: a valid-looking
+ * calendar (2026-11-29 22:00:00, OSF clear) with the clock paused. */
+static void test_init_after_paused_rtc(void)
 {
+    g_regs[PCF2131_base::Control_1] = 0x20;
     g_regs[PCF2131_base::Control_3] = 0xE0;
+    const uint8_t calendar[8] = {0x00, 0x00, 0x00, 0x22, 0x29, 0x00, 0x11, 0x26};
+    memcpy(&g_regs[PCF2131_base::_100th_Seconds], calendar, sizeof calendar);
     CHECK(pcf2131tfy_rtc_init() == ESP_OK);
     CHECK(pcf2131tfy_rtc_is_ready());
     CHECK((g_regs[PCF2131_base::Control_3] & 0xE0) == 0);
+    CHECK((g_regs[PCF2131_base::Control_1] & 0x20) == 0);
+
+    time_t now = 0;
+    CHECK(pcf2131tfy_rtc_get_time(&now) == ESP_ERR_INVALID_STATE);
+    bool osf = false;
+    CHECK(pcf2131tfy_rtc_get_oscillator_stopped(&osf) == ESP_OK);
+    CHECK(osf);
+    const int calls = g_settimeofday_calls;
+    CHECK(pcf2131tfy_rtc_sync_system_clock() == ESP_ERR_INVALID_STATE);
+    CHECK(g_settimeofday_calls == calls);
 }
 
 static void test_verified_write(void)
@@ -419,7 +434,7 @@ int main(void)
 {
     /* Order matters: init can only fail before it first succeeds. */
     test_no_lock_means_no_rtc();
-    test_init();
+    test_init_after_paused_rtc();
 
     /* A boot that refused its fallback records the period without a timer;
      * an operator set later starts readback (review finding). */
@@ -427,6 +442,9 @@ int main(void)
     CHECK(g_timers_created == 0);
     CHECK(!pcf2131tfy_rtc_periodic_sync_enabled());
     test_verified_write();
+    bool osf = true;
+    CHECK(pcf2131tfy_rtc_get_oscillator_stopped(&osf) == ESP_OK);
+    CHECK(!osf);
     CHECK(g_timers_created == 1);
     CHECK(g_timer.active && g_timer.period_us == 3600ULL * 1000000ULL);
     CHECK(pcf2131tfy_rtc_periodic_sync_enabled());

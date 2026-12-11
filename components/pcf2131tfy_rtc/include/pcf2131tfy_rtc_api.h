@@ -28,13 +28,17 @@ esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3);
  * ran on its backup supply since the previous clear. */
 esp_err_t pcf2131tfy_rtc_get_boot_control3(uint8_t *out_ctrl3);
 
+/* ESP_ERR_INVALID_STATE also while the calendar is stale: the RTC was paused
+ * at boot (Control_1 STOP, restarted by init) and no verified write has
+ * replaced the time it froze at. get_oscillator_stopped reports it as stopped. */
 esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time);
 clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void);
 
 /* Set the RTC from a broken-down UTC time, read it back, and on success push
- * it into the system clock and re-enable hourly readback (if a period was
- * configured). ESP_OK only if the calendar reads back at the requested second
- * or up to two seconds later. Nothing reached the chip for
+ * it into the system clock and try to restart hourly readback (if a period
+ * was configured and its timer starts). ESP_OK only if the calendar reads back
+ * at the requested second or up to two seconds later. Nothing reached the
+ * chip for
  * ESP_ERR_INVALID_ARG (bad calendar), ESP_ERR_INVALID_STATE (no RTC this boot)
  * and ESP_ERR_TIMEOUT (RTC lock busy). Every failure after the write started
  * is ESP_ERR_INVALID_RESPONSE and also stops hourly readback, because the
