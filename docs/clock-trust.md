@@ -214,17 +214,20 @@ ambyte> status
 
 ## Bench validation
 
-Captures are under [images/clock-trust](images/clock-trust/README.md). The
-sequence on the bench board:
+Captures are under [images/clock-trust](images/clock-trust/README.md). They
+were taken on 69863a0, plus one earlier capture of a build without the PWRMNG
+write. The sequence on the bench board:
 
 | Step | Build | Result |
 | --- | --- | --- |
-| Before the RTC fix | first revision of this change, without the PWRMNG write | `ctrl3=0xe0 pwrmng=7 switchover=OFF` |
-| After the RTC fix | first revision | `ctrl3=0x00 pwrmng=0 switchover=standard` |
-| RTC set ~20 h behind, restart, no NTP | first revision with an unreachable NTP server | `CLOCK ROLLBACK ... adopted durable floor`, `source hwm, suspect yes` |
-| Restart again, no NTP | same | latch warning, `source rtc, suspect yes` (before the fix: `suspect no`) |
-| RTC set behind, restart with NTP | first revision | rollback, then SNTP: `source sntp, suspect yes` |
-| Restart | first revision | `source sntp, suspect no`: the latch was cleared |
+| Before the RTC fix | this change without the PWRMNG write | `ctrl3=0xe0 pwrmng=7 switchover=OFF` |
+| After the RTC fix | 69863a0 | `ctrl3=0x00 pwrmng=0 switchover=standard` |
+| RTC set ~20 h behind, restart, no NTP | 69863a0 with an unreachable NTP server | `CLOCK ROLLBACK ... adopted durable floor`, `source hwm, suspect yes` |
+| Restart again, no NTP | same | latch warning, `source rtc, suspect yes` |
+| RTC set behind, restart with NTP | 69863a0 | rollback, then SNTP: `source sntp, suspect yes` |
+| Restart | 69863a0 | `source sntp, suspect no`: the latch was cleared |
+| RTC paused (STOP set), restart with NTP | 69863a0 with a test-only `rtc pause` command | paused-at-boot warning, flash-time fallback, rollback floor; SNTP writes the RTC and it runs again |
+| Restart | same | `source sntp, suspect no` |
 
 The host test `tests/test_clock_trust.py` replays the AIKO sequence against
 the production `clock_trust.c` with a fake NVS. It injects a latch set that
