@@ -54,7 +54,10 @@ Suspicion now outlives the boot. `clock_trust` keeps a latch in NVS
 - the clock is behind the high-water mark and the floor is adopted,
 - the RTC was paused when the boot started (Control_1 STOP set, left by a reset
   in the middle of an RTC write while the chip stayed powered). The boot
-  restarts it and treats the calendar as invalid until a verified write, or
+  leaves it paused, so a further reset before the latch is saved still finds
+  it, and treats the calendar as invalid. The next RTC write (the boot
+  fallback, SNTP or an operator set) restarts it, and the calendar counts
+  again once a write verifies, or
 - the I2C bus did not come up, so the RTC could not be read at all.
 
 SNTP also sets it when it cannot write the accepted time back into the RTC and
@@ -66,9 +69,10 @@ clock. An operator set that reaches the RTC and fails to verify sets the latch
 too, since the calendar may hold part of the write. Only the setter's
 refusals before the write (a bad date, no RTC this boot, the RTC lock busy)
 leave the latch as it was. After an unverified write, hourly readback stays off
-for the rest of the boot. The next boot still loads whatever valid-looking time
-the RTC holds before it checks the latch; with the latch set it reports
-`suspect`, but it runs on that time until SNTP or an operator corrects it.
+until the next verified write. The next boot still starts from whatever
+valid-looking time the RTC holds, before it checks the latch, though
+`flash_time` and the high-water mark can still replace it. If the latch reached
+NVS, that boot reports `suspect`.
 
 Two things clear it, both only after the verified time is in the RTC: an SNTP
 sync whose RTC write-back was verified, and a verified operator set (serial `rtc set`,
@@ -179,8 +183,8 @@ as a known one.
 - **A reset between an RTC write and saving its result.** Boot fallbacks are
   safe: the latch is saved before they reach the RTC. SNTP write-backs and
   operator sets on a unit whose latch is clear write first and save the
-  outcome after. A reset in between, or an NVS write that fails when the
-  failure is recorded, leaves the latch clear. If the RTC then holds a
+  outcome after. A reset in between leaves the latch clear, and an NVS write
+  that fails when the failure is recorded can too. If the RTC then holds a
   wrong but valid-looking time ahead of `flash_time` and the high-water mark,
   the next boot trusts it. Setting the latch before every such write would
   close this at the cost of two NVS writes per hourly SNTP sync.
