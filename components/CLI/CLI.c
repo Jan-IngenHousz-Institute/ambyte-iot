@@ -162,6 +162,13 @@ static int cli_cmd_status(int argc, char **argv)
     printf(" - Wi-Fi: %s (provisioned: %s)\r\n",
            wifi_manager_is_connected() ? "connected" : "disconnected",
            provisioned ? "yes" : "no");
+    printf(" - Delivery: %s\r\n", device_commands_delivery_confirmed()
+               ? "confirmed, PUBACK within 15 min (LED green/white)"
+               : "not confirmed (LED blue/yellow)");
+    const char *clock_src = "rtc";
+    bool clock_suspect = false;
+    clock_trust_get_status(&clock_src, &clock_suspect);
+    printf(" - Clock: source %s, suspect %s\r\n", clock_src, clock_suspect ? "yes" : "no");
 
     /* STA MAC — board identity (e.g. to spot a duplicate MQTT client ID). */
     const char *mac = device_commands_get_mac();

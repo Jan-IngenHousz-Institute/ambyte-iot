@@ -521,6 +521,10 @@ void device_commands_inject_stale_inflight(void);
  * publishing but cannot. */
 int64_t device_commands_ms_since_publish_ok(void);
 
+/* True when AWS accepted a publish (PUBACK reason < 0x80) within the last
+ * 15 min. False at boot until the first accepted PUBACK. Backs the green LED. */
+bool device_commands_delivery_confirmed(void);
+
 #ifdef __cplusplus
 }
 #endif

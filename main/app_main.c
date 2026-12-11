@@ -1799,7 +1799,7 @@ void app_main(void)
     {
         static const ambyte_blinker_config_t blink_cfg = {
             .sd_mounted        = sdcard_is_mounted,
-            .wifi_connected    = wifi_manager_is_connected,
+            .delivery_confirmed = device_commands_delivery_confirmed,
             .provisioned       = app_wifi_provisioned,
             .script_running    = sched_runner_is_running,
             .on_external_power = device_commands_publish_power_ok,
