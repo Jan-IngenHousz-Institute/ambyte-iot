@@ -20,6 +20,10 @@ bool pcf2131tfy_rtc_is_ready(void);
  * evidence that the RTC stopped even when a later fallback write clears it. */
 esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped);
 
+/* Read Control_3 without changing it: PWRMNG[7:5] (battery switch-over mode),
+ * BTSE, BF (switched to battery since last clear), BLF (backup supply low). */
+esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3);
+
 esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time);
 clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void);
 

@@ -49,6 +49,18 @@ extern "C" esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped)
     return err;
 }
 
+extern "C" esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3)
+{
+    if (out_ctrl3 == nullptr) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_rtc_ready) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    *out_ctrl3 = s_pcf2131.control3();
+    return s_pcf2131.last_error();
+}
+
 extern "C" esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time)
 {
     if (out_time == NULL) {

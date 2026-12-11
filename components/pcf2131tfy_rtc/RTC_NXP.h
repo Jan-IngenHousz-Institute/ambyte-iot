@@ -133,6 +133,7 @@ public:
 
     void begin(void) override;
     bool oscillator_stop(void) override;
+    uint8_t control3(void);
     time_t rtc_time(void) override;
     void set(struct tm *now_tm) override;
 

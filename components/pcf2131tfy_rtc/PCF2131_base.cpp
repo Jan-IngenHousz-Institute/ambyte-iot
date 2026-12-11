@@ -77,6 +77,17 @@ void PCF2131_base::begin(void)
 {
     clear_error();
     (void)int_clear();
+    if (last_error() != ESP_OK) {
+        return;
+    }
+    /* Control_3 PWRMNG[7:5] resets to 0b111: battery switch-over DISABLED, so
+     * the backup supercap is never connected and the calendar dies with VDD.
+     * Measured on the bench 2026-12-10 (ctrl3=0xe0); field AIKO D3 units lost
+     * their clocks after ~1 h off despite a fully charged supercap. 0b000 =
+     * standard switch-over with battery-low detection (BLF readable on VDD).
+     * The register itself only survives while VDD or the supercap holds, so
+     * every boot writes it. */
+    _bit_op8(Control_3, static_cast<uint8_t>(~0xE0U), 0x00U);
 }
 
 bool PCF2131_base::oscillator_stop(void)
@@ -84,6 +95,12 @@ bool PCF2131_base::oscillator_stop(void)
     clear_error();
     const uint8_t seconds = _reg_r(Seconds);
     return (last_error() == ESP_OK) ? ((seconds & 0x80U) != 0U) : false;
+}
+
+uint8_t PCF2131_base::control3(void)
+{
+    clear_error();
+    return _reg_r(Control_3);
 }
 
 time_t PCF2131_base::rtc_time(void)

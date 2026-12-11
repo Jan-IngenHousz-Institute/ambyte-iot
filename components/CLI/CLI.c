@@ -229,6 +229,18 @@ static int cli_print_rtc(void)
     gmtime_r(&now, &tm_now);
     strftime(now_s, sizeof(now_s), "%Y-%m-%d %H:%M:%S", &tm_now);
     printf("RTC: %s (%lld)\r\n", now_s, (long long)now);
+
+    /* PWRMNG 0b111 disables battery switch-over: the backup supercap is then
+     * never connected and the calendar is lost on every power-off. */
+    uint8_t c3 = 0;
+    if (pcf2131tfy_rtc_get_control3(&c3) == ESP_OK) {
+        const unsigned pwrmng = (c3 >> 5) & 0x7U;
+        printf("RTC ctrl3=0x%02x pwrmng=%u switchover=%s bf=%u blf=%u\r\n",
+               c3, pwrmng,
+               pwrmng == 7U ? "OFF" : pwrmng == 6U ? "reserved"
+                                    : pwrmng >= 3U ? "direct" : "standard",
+               (c3 >> 3) & 1U, (c3 >> 2) & 1U);
+    }
     return 0;
 }
 
