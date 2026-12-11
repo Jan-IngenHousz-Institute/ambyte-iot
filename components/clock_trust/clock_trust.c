@@ -15,6 +15,11 @@
  * about 9k writes/year; NVS wear levelling makes that deliberately cheap. */
 #define CLOCK_TRUST_NVS_NS  "time_trust"
 #define CLOCK_TRUST_NVS_KEY "time_hwm"
+/* Field 2026-12 (AIKO D3): a boot fell back to the high-water floor (suspect),
+ * wrote it into the RTC, and the next restart read that RTC as a valid clock,
+ * so 13 units stamped three days of data ~2-25 h behind as trusted. The
+ * suspicion therefore has to outlive the boot. Written only on transitions. */
+#define CLOCK_TRUST_NVS_KEY_UNVERIFIED "unverified"
 
 typedef enum {
     CLOCK_SOURCE_RTC = 0,
@@ -25,6 +30,7 @@ typedef enum {
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 static clock_source_t s_source = CLOCK_SOURCE_RTC;
 static bool s_suspect = false;
+static bool s_latched = false; /* RAM mirror of the NVS unverified latch */
 static SemaphoreHandle_t s_nvs_mtx;
 
 static const char *source_name(clock_source_t source)
@@ -63,17 +69,75 @@ static esp_err_t read_hwm(uint32_t *out)
     return err;
 }
 
+static esp_err_t read_latch(bool *out)
+{
+    *out = false;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(CLOCK_TRUST_NVS_NS, NVS_READONLY, &nvs);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err != ESP_OK) return err;
+    uint32_t v = 0;
+    err = nvs_get_u32(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED, &v);
+    nvs_close(nvs);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    if (err == ESP_OK) *out = v != 0;
+    return err;
+}
+
+/* Transition-only writer. A failed set keeps the RAM mirror clear so the next
+ * boot guard retries; a failed clear keeps it set so the next SNTP retries. */
+static void write_latch(bool set)
+{
+    if (s_latched == set) return;
+    bool locked = s_nvs_mtx != NULL &&
+                  xSemaphoreTake(s_nvs_mtx, pdMS_TO_TICKS(5000)) == pdTRUE;
+    if (s_nvs_mtx != NULL && !locked) return;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(CLOCK_TRUST_NVS_NS, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        if (set) {
+            err = nvs_set_u32(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED, 1);
+        } else {
+            err = nvs_erase_key(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED);
+            if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+        }
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err == ESP_OK) s_latched = set;
+    if (locked) xSemaphoreGive(s_nvs_mtx);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "unverified latch %s failed: %s", set ? "set" : "clear",
+                 esp_err_to_name(err));
+    }
+}
+
 esp_err_t clock_trust_boot_guard(bool rtc_suspect, bool *out_adopted,
                                  time_t *out_floor)
 {
     if (out_adopted != NULL) *out_adopted = false;
     if (out_floor != NULL) *out_floor = 0;
-    state_set(CLOCK_SOURCE_RTC, rtc_suspect);
 
     /* Created before Wi-Fi/watchdog tasks exist, so all later NVS high-water
      * updates serialize. Failing to allocate only loses race protection; each
      * NVS operation still remains valid and reports its own error. */
     if (s_nvs_mtx == NULL) s_nvs_mtx = xSemaphoreCreateMutex();
+
+    bool latched = false;
+    esp_err_t latch_err = read_latch(&latched);
+    if (latch_err != ESP_OK) {
+        /* Unreadable trust evidence is not evidence of trust. */
+        ESP_LOGW(TAG, "unverified latch read failed: %s", esp_err_to_name(latch_err));
+        latched = true;
+    } else {
+        s_latched = latched;
+    }
+    if (latched) {
+        ESP_LOGW(TAG, "clock not verified since an earlier fallback; "
+                      "suspect until SNTP or an operator set");
+    }
+    state_set(CLOCK_SOURCE_RTC, rtc_suspect || latched);
+    if (rtc_suspect) write_latch(true);
 
     uint32_t hwm = 0;
     esp_err_t err = read_hwm(&hwm);
@@ -91,6 +155,7 @@ esp_err_t clock_trust_boot_guard(bool rtc_suspect, bool *out_adopted,
             return ESP_FAIL;
         }
         state_set(CLOCK_SOURCE_HWM, true);
+        write_latch(true);
         if (out_adopted != NULL) *out_adopted = true;
         if (out_floor != NULL) *out_floor = (time_t)hwm;
         ESP_LOGE(TAG, "CLOCK ROLLBACK: boot clock %lld < high-water %lu; "
@@ -166,11 +231,13 @@ esp_err_t clock_trust_refresh_hwm(void)
 void clock_trust_note_sntp(void)
 {
     state_set(CLOCK_SOURCE_SNTP, false);
+    write_latch(false);
 }
 
 void clock_trust_note_rtc(void)
 {
     state_set(CLOCK_SOURCE_RTC, false);
+    write_latch(false);
 }
 
 void clock_trust_get_status(const char **out_source, bool *out_suspect)

@@ -596,6 +596,10 @@ static esp_err_t app_init_i2c_and_sensors(void)
 
     bool start_rtc_periodic_sync = false;
     bool rtc_trust_mismatch = false;
+    /* The boot clock did not come from a valid RTC calendar (no RTC, OSF set or
+     * unreadable): whatever fills in (flash_time, the high-water floor) is a
+     * guess and stays suspect, across restarts, until SNTP confirms it. */
+    bool rtc_calendar_invalid = true;
     if (pcf2131tfy_rtc_is_ready()) {
         bool osf_stopped = false;
         esp_err_t osf_err = pcf2131tfy_rtc_get_oscillator_stopped(&osf_stopped);
@@ -604,6 +608,7 @@ static esp_err_t app_init_i2c_and_sensors(void)
          * on this). A never-set RTC reports its time as invalid (OSF) and is
          * skipped. */
         bool clock_ok = (pcf2131tfy_rtc_sync_system_clock() == ESP_OK);
+        rtc_calendar_invalid = !clock_ok;
         /* OSF=true should make the read invalid; OSF=false should make a
          * well-formed calendar readable. Any disagreement means the hardware
          * trust flag did not describe the calendar we actually consumed. Keep
@@ -660,7 +665,7 @@ static esp_err_t app_init_i2c_and_sensors(void)
      * the first hourly RTC sync. */
     bool adopted_hwm = false;
     time_t hwm_floor = 0;
-    esp_err_t trust_err = clock_trust_boot_guard(rtc_trust_mismatch,
+    esp_err_t trust_err = clock_trust_boot_guard(rtc_trust_mismatch || rtc_calendar_invalid,
                                                  &adopted_hwm, &hwm_floor);
     if (trust_err != ESP_OK) {
         ESP_LOGW(APP_TAG, "clock high-water guard unavailable: %s",
