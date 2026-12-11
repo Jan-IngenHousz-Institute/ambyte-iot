@@ -49,8 +49,20 @@ static void enable_readback_locked(void)
     if (s_sync_period_s == 0) {
         return;
     }
-    s_readback_enabled = true;
-    (void)arm_timer();
+    const esp_err_t err = arm_timer();
+    s_readback_enabled = (err == ESP_OK);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "periodic RTC sync not started: %s", esp_err_to_name(err));
+    }
+}
+
+/* Caller holds the lock. */
+static void disable_readback_locked(void)
+{
+    s_readback_enabled = false;
+    if (s_sync_timer != nullptr) {
+        (void)esp_timer_stop(s_sync_timer);
+    }
 }
 
 extern "C" esp_err_t pcf2131tfy_rtc_init(void)
@@ -158,7 +170,9 @@ extern "C" clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void)
 
 extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
 {
-    if (utc_tm == nullptr) {
+    /* Preflight: these three return before anything reaches the chip. */
+    time_t want = 0;
+    if (utc_tm == nullptr || !PCF2131_base::calendar_to_epoch(utc_tm, &want)) {
         return ESP_ERR_INVALID_ARG;
     }
     if (!s_rtc_ready) {
@@ -172,7 +186,6 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
     /* The backend validates/converts this calendar with UTC arithmetic; it must
      * never pass through mktime(), whose meaning changes after timezone_apply(). */
     struct tm t = *utc_tm;
-    struct tm want_tm = *utc_tm;
     s_pcf2131.set(&t);
     esp_err_t err = s_pcf2131.last_error();
     time_t got = 0;
@@ -180,14 +193,10 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
         /* Read back, which also proves the oscillator-stop flag cleared. */
         err = pcf2131tfy_rtc_get_time(&got);
     }
-    if (err == ESP_OK) {
-        time_t want = 0;
-        if (!PCF2131_base::calendar_to_epoch(&want_tm, &want) ||
-            got < want || got - want > RTC_READBACK_SLACK_S) {
-            ESP_LOGW(TAG, "RTC read back %lld after writing %lld",
-                     (long long)got, (long long)want);
-            err = ESP_ERR_INVALID_RESPONSE;
-        }
+    if (err == ESP_OK && (got < want || got - want > RTC_READBACK_SLACK_S)) {
+        ESP_LOGW(TAG, "RTC read back %lld after writing %lld",
+                 (long long)got, (long long)want);
+        err = ESP_ERR_INVALID_RESPONSE;
     }
     if (err == ESP_OK) {
         struct timeval tv = { .tv_sec = got, .tv_usec = 0 };
@@ -199,7 +208,12 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
         /* A verified calendar makes hourly readback safe again. */
         enable_readback_locked();
     } else {
-        ESP_LOGW(TAG, "RTC set failed: %s", esp_err_to_name(err));
+        /* The write reached the chip and was not verified: the calendar may
+         * hold any part of it, so readback must not install it. The preflight
+         * codes would read as "untouched" to callers, so report this one. */
+        ESP_LOGW(TAG, "RTC set not verified: %s", esp_err_to_name(err));
+        disable_readback_locked();
+        err = ESP_ERR_INVALID_RESPONSE;
     }
     pcf2131tfy_rtc_readback_release();
     return err;
@@ -308,10 +322,7 @@ extern "C" esp_err_t pcf2131tfy_rtc_stop_periodic_sync(void)
     if (!pcf2131tfy_rtc_readback_hold()) {
         return ESP_ERR_TIMEOUT;
     }
-    s_readback_enabled = false;
-    if (s_sync_timer != nullptr) {
-        (void)esp_timer_stop(s_sync_timer);
-    }
+    disable_readback_locked();
     pcf2131tfy_rtc_readback_release();
     return ESP_OK;
 }

@@ -185,7 +185,16 @@ void PCF2131_base::set(struct tm *now_tmp)
     _bit_op8(Control_1, static_cast<uint8_t>(~0x28U), 0x20U);
     _bit_op8(SR_Reset, static_cast<uint8_t>(~0x80U), 0x80U);
     _reg_w(_100th_Seconds, bf, sizeof(bf));
+    /* Always try to clear STOP: _bit_op8 skips its write while an earlier
+     * error is pending, which would leave the calendar frozen. The first
+     * error is still the one reported. */
+    const esp_err_t write_err = last_error();
+    clear_error();
     _bit_op8(Control_1, static_cast<uint8_t>(~0x20U), 0x00U);
+    if (write_err != ESP_OK) {
+        clear_error();
+        set_error(write_err);
+    }
 }
 
 void PCF2131_base::alarm(alarm_setting digit, int val)

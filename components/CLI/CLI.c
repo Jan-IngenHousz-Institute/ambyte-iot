@@ -282,7 +282,7 @@ static int cli_cmd_rtc(int argc, char **argv)
     }
 
     if (strcmp(argv[1], "set") != 0) {
-        printf("Usage: rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC)\r\n");
+        printf("Usage: rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC, 2024-2099)\r\n");
         return 1;
     }
 
@@ -305,7 +305,7 @@ static int cli_cmd_rtc(int argc, char **argv)
             printf("rtc set: bad date/time; expected <YYYY-MM-DD> <HH:MM:SS>\r\n");
             return 1;
         }
-        if (y < 2000 || y > 2099 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
+        if (y < 2024 || y > 2099 || mo < 1 || mo > 12 || d < 1 || d > 31 ||
             h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59) {
             printf("rtc set: value out of range\r\n");
             return 1;
@@ -319,7 +319,7 @@ static int cli_cmd_rtc(int argc, char **argv)
         epoch_utc = cli_days_from_civil(y, (unsigned)mo, (unsigned)d) * 86400LL
                     + h * 3600LL + mi * 60LL + s;
     } else {
-        printf("Usage: rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC)\r\n");
+        printf("Usage: rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS>  (UTC, 2024-2099)\r\n");
         return 1;
     }
 
@@ -2398,7 +2398,7 @@ static esp_err_t cli_register_commands(void)
     };
     static const esp_console_cmd_t rtc_cmd = {
         .command = "rtc",
-        .help = "rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS> (UTC)",
+        .help = "rtc | rtc set <epoch> | rtc set <YYYY-MM-DD> <HH:MM:SS> (UTC, 2024-2099)",
         .func = cli_cmd_rtc,
     };
     static const esp_console_cmd_t vin_limit_cmd = {

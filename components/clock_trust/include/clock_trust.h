@@ -51,9 +51,10 @@ bool clock_trust_note_rtc_writeback(esp_err_t rtc_err);
 /* Report an operator RTC set (serial `rtc set`, MQTT `set_time`). Call while
  * holding the RTC lock taken for the write, so a concurrent SNTP write-back
  * cannot land between the write and this update. ESP_OK: source rtc, latch
- * cleared. ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, ESP_ERR_INVALID_ARG: nothing
- * was written, nothing changes. Any other error: a write was attempted and not
- * verified, so the latch is set. Periodic RTC drift correction does not call
+ * cleared. ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, ESP_ERR_INVALID_ARG: the
+ * setter's preflight refusals, nothing reached the chip, nothing changes. Any
+ * other error (pcf2131tfy_rtc_set_time reports every failure after the write
+ * started as ESP_ERR_INVALID_RESPONSE): the latch is set. Periodic RTC drift correction does not call
  * this, so an SNTP-derived clock remains sntp. */
 void clock_trust_note_operator_set(esp_err_t rtc_err);
 

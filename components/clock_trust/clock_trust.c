@@ -265,7 +265,8 @@ void clock_trust_note_operator_set(esp_err_t rtc_err)
         (void)write_latch(false);
         return;
     }
-    /* Not attempted: no RTC this boot, or the RTC lock was busy. */
+    /* Preflight refusals: bad calendar, no RTC this boot, RTC lock busy.
+     * The setter reports every failure after its write as another code. */
     if (rtc_err == ESP_ERR_INVALID_STATE || rtc_err == ESP_ERR_TIMEOUT ||
         rtc_err == ESP_ERR_INVALID_ARG) {
         return;

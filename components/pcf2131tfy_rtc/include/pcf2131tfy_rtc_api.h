@@ -34,9 +34,11 @@ clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void);
 /* Set the RTC from a broken-down UTC time, read it back, and on success push
  * it into the system clock and re-enable hourly readback (if a period was
  * configured). ESP_OK only if the calendar reads back at the requested second
- * or up to two seconds later. ESP_ERR_INVALID_STATE: no RTC this boot;
- * ESP_ERR_TIMEOUT: the RTC lock was busy and the chip was not touched; anything
- * else: a write was attempted and not verified. `utc_tm` is not modified. */
+ * or up to two seconds later. Nothing reached the chip for
+ * ESP_ERR_INVALID_ARG (bad calendar), ESP_ERR_INVALID_STATE (no RTC this boot)
+ * and ESP_ERR_TIMEOUT (RTC lock busy). Every failure after the write started
+ * is ESP_ERR_INVALID_RESPONSE and also stops hourly readback, because the
+ * calendar may hold part of the write. `utc_tm` is not modified. */
 esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm);
 
 /* Convenience: set_time from a UTC epoch (seconds). Matches clock_set_fn. */
@@ -62,7 +64,8 @@ esp_err_t pcf2131tfy_rtc_set_periodic_sync_period(uint32_t period_seconds);
 esp_err_t pcf2131tfy_rtc_stop_periodic_sync(void);
 bool pcf2131tfy_rtc_periodic_sync_enabled(void);
 
-/* The RTC lock (recursive). Every function above takes it; hold it across a
+/* The RTC lock (recursive). Every function above that touches the chip takes
+ * it (the boot Control_3 copy is cached at init); hold it across a
  * wall-clock change and the RTC write and trust update that go with it, so no
  * readback or other RTC access lands in between. Returns false when the lock
  * is busy (wait 1 s): the caller must then not write the clock. Returns true
