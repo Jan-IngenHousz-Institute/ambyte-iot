@@ -1,0 +1,27 @@
+SNTP clears the latch for the next boot; the boot that saw the fallback stays suspect
+Real USB console - 2026-12-10 - bench Ambyte (dev fleet, laptop USB, LiPo fitted)
+This branch with the normal NTP pool. bootX0: RTC set behind. bootX, bootY: restarts.
+Selected lines, prefixed with their line number in each capture file.
+
+--- bootX0.log
+  17  >>> rtc set 1796864099
+  18  rtc set 1796864099
+  19  RTC set; RTC: 2026-12-10 00:54:59 (1796864099)
+  20  RTC ctrl3=0x00 pwrmng=0 switchover=standard bf=0 blf=0
+
+--- bootX.log
+  69  I (809) app_init: App version:      flash-gui-v0.2.32-dirty
+ 158  I (6140) APP_MAIN: system clock synced from RTC
+ 159  E (6180) clock_trust: CLOCK ROLLBACK: boot clock 1796864109 < high-water 1796936054; adopted durable floor (clock_suspect=true)
+ 211  I (11950) APP_MAIN: SNTP synchronized epoch 1796936155; write-back attempted
+ 291   - Delivery: confirmed, PUBACK within 15 min (LED green/white)
+ 292   - Clock: source sntp, suspect yes
+
+--- bootY.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 158  I (6158) APP_MAIN: system clock synced from RTC
+ 159  I (6168) pcf2131tfy_rtc_api: periodic RTC->system clock sync every 3600 s
+ 226  I (12948) APP_MAIN: SNTP synchronized epoch 1796936209; write-back attempted
+ 285   - Delivery: confirmed, PUBACK within 15 min (LED green/white)
+ 286   - Clock: source sntp, suspect no
+ 300  RTC ctrl3=0x00 pwrmng=0 switchover=standard bf=0 blf=0

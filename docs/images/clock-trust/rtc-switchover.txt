@@ -1,0 +1,10 @@
+PCF2131 Control_3 before and after the PWRMNG write
+Real USB console - 2026-12-10 - bench Ambyte (dev fleet, laptop USB, LiPo fitted)
+First block: this branch without the PWRMNG write. Second block: this branch.
+Selected lines, prefixed with their line number in each capture file.
+
+--- boot1.log
+ 107  RTC ctrl3=0xe0 pwrmng=7 switchover=OFF bf=0 blf=0
+
+--- bootA.log
+ 142  RTC ctrl3=0x00 pwrmng=0 switchover=standard bf=0 blf=0

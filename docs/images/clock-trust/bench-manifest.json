@@ -1,0 +1,21 @@
+{
+  "capture_date": "2026-12-10",
+  "bench_mac": "28:37:2F:FF:E7:04",
+  "power_source": "laptop USB, LiPo fitted (VDD never dropped)",
+  "firmware": "flash-gui-v0.2.32-dirty (bench-signed; -dirty = git describe at build time, sources match the PR commits)",
+  "builds": {
+    "boot1": "this branch without the PCF2131 PWRMNG write",
+    "bootA, bootB, bootC": "this branch, SNTP server pointed at an unresolvable host (test only, not committed)",
+    "bootX0, bootX, bootY": "this branch as committed"
+  },
+  "final_image_sha256": "0675af78fa7bd03d118955d5b9fb3a8219366ec69b6c3dc4bfdcafb340e781dc",
+  "signing_key_id": "fw-rsa3072:a1f100e2a0e12ba5146479efab126d707c0301381f428be6132acd4690d71e01 (bench key)",
+  "rtc_ctrl3_before": "0xe0",
+  "rtc_ctrl3_after": "0x00",
+  "physical_power_off_retention_tested": false,
+  "scheduler_grid_on_hardware": "not observed: the default schedule gates the measurement jobs to daylight; covered by tests/sched_spec_host.c",
+  "led_states_observed": ["delivery confirmed (green/white)"],
+  "nvs_erased": false,
+  "cloud_commands_sent": false,
+  "board_left_on": "this branch's normal build, bench-signed"
+}

@@ -166,6 +166,27 @@ Regular seconds-first cron grids are armed on monotonic deadlines, so small RTC
 corrections do not stretch acquisition cadence. Five-field cron retains normal
 calendar and DST semantics.
 
+Wall-cron due times stay on the whole-second grid. The next due is projected
+from the start of the wall second in which the previous run fired, not from the
+fire time itself, so wake latency never carries into the next due. Jobs due in
+the same second therefore share one instant and run in file order. Before
+December 2026 each run added its latency, and jobs drifted apart until the
+offset wrapped: a `*/10` saturating flash meant to run beside an every-minute
+`steady_state` ran 3 s or 50 s away from it.
+
+```mermaid
+sequenceDiagram
+    participant D as Due grid (wall seconds)
+    participant A as steady_state (* * * * *)
+    participant B as saturating_flash (*/10 * * * *)
+    D->>A: 12:10:00 due
+    D->>B: 12:10:00 due
+    Note over A,B: both fire at 12:10:00.007 (wake latency)
+    A->>D: next due = 12:11:00 (from second 12:10:00, not .007)
+    B->>D: next due = 12:20:00
+    Note over A,B: at 12:20:00 both are due in the same second again
+```
+
 Cron is an orchestration clock, not a real-time sample loop. Rates above 1 Hz
 belong inside the invoked action or protocol—for example a protocol segment's
 `freq: 10000`—where the implementation can use the appropriate hardware timer

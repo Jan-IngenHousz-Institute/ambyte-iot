@@ -317,7 +317,8 @@ flowchart TD
 ```
 
 The clock is **valid** when it is past 2024 and its source is `sntp`, or `rtc`
-with nothing making it suspect this boot. `hwm` (the persisted high-water mark
+with nothing making it suspect: not this boot, and no earlier fallback still
+waiting for SNTP or an operator set (see [clock-trust.md](clock-trust.md)). `hwm` (the persisted high-water mark
 holding the clock up after a power loss stopped the RTC) is a lower bound, not
 the time, so it is never valid here, and neither is a suspect RTC. When the
 clock is valid at both brownouts, UTC alone decides, both ways: two brownouts
