@@ -214,7 +214,9 @@ static void test_operator_set_clears_latch(void)
     time_t floor = 0;
     reboot(1796000000);
     CHECK(clock_trust_boot_guard(true, &adopted, &floor) == ESP_OK);
-    clock_trust_note_rtc();
+    clock_trust_note_operator_set(ESP_OK);
+    CHECK(strcmp(source_now(), "rtc") == 0);
+    CHECK(!latch_in_nvs());
     reboot(1796003600);
     CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
     CHECK(!suspect_now());
@@ -370,6 +372,8 @@ static void test_unverified_writeback_latches(void)
         clock_trust_note_sntp();
         CHECK(!clock_trust_note_rtc_writeback(results[i]));
         CHECK(latch_in_nvs());
+        /* The latch is for the next boot; this boot's flag is unchanged. */
+        CHECK(!suspect_now());
         reboot(1796003600);
         CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
         CHECK(suspect_now());
@@ -396,6 +400,60 @@ static void test_unverified_writeback_writes_once(void)
     CHECK(g_nvs_writes == writes);
 }
 
+/* Review round 3: an operator set that was not attempted (no RTC, lock busy,
+ * bad input) leaves the trust state alone; one that was attempted and not
+ * verified may have left part of a calendar, so it latches. */
+static void test_operator_set_outcomes(void)
+{
+    const esp_err_t untouched[] = { ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, ESP_ERR_INVALID_ARG };
+    for (size_t i = 0; i < sizeof untouched / sizeof untouched[0]; i++) {
+        fresh_nvs();
+        bool adopted = false;
+        time_t floor = 0;
+        reboot(1796000000);
+        CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
+        clock_trust_note_sntp();
+        int writes = g_nvs_writes;
+        clock_trust_note_operator_set(untouched[i]);
+        CHECK(g_nvs_writes == writes);
+        CHECK(!latch_in_nvs());
+        CHECK(strcmp(source_now(), "sntp") == 0);
+    }
+
+    const esp_err_t attempted[] = { ESP_FAIL, ESP_ERR_INVALID_RESPONSE };
+    for (size_t i = 0; i < sizeof attempted / sizeof attempted[0]; i++) {
+        fresh_nvs();
+        bool adopted = false;
+        time_t floor = 0;
+        reboot(1796000000);
+        CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
+        clock_trust_note_operator_set(attempted[i]);
+        CHECK(latch_in_nvs());
+        CHECK(strcmp(source_now(), "rtc") == 0);
+        reboot(1796003600);
+        CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
+        CHECK(suspect_now());
+    }
+}
+
+/* Review round 3: with SNTP's failed write-back and an operator set both under
+ * the RTC lock, the later one decides. SNTP after the operator keeps its latch. */
+static void test_sntp_failure_after_operator_set_keeps_latch(void)
+{
+    fresh_nvs();
+    bool adopted = false;
+    time_t floor = 0;
+    reboot(1796000000);
+    CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
+    clock_trust_note_operator_set(ESP_OK);
+    clock_trust_note_sntp();
+    CHECK(!clock_trust_note_rtc_writeback(ESP_FAIL));
+    CHECK(latch_in_nvs());
+    reboot(1796003600);
+    CHECK(clock_trust_boot_guard(false, &adopted, &floor) == ESP_OK);
+    CHECK(suspect_now());
+}
+
 int main(void)
 {
     test_floor_written_to_rtc_stays_suspect();
@@ -410,6 +468,8 @@ int main(void)
     test_failed_clear_is_retried();
     test_unverified_writeback_latches();
     test_unverified_writeback_writes_once();
+    test_operator_set_outcomes();
+    test_sntp_failure_after_operator_set_keeps_latch();
     if (s_fails != 0) {
         printf("CLOCK_TRUST_HOST_FAIL %d/%d checks failed\n", s_fails, s_checks);
         return 1;

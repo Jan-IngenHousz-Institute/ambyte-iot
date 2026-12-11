@@ -780,13 +780,27 @@ cmd_result_t cmd_set_rtc(int64_t epoch_utc)
     if (err != ESP_OK) {
         return make_result(err, "RTC set failed: %s", esp_err_to_name(err));
     }
-    clock_trust_note_rtc();
     char iso[32];
     struct tm tm_utc;
     time_t t = (time_t)epoch_utc;
     gmtime_r(&t, &tm_utc);
     strftime(iso, sizeof(iso), "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
     return make_result(ESP_OK, "%s", iso);
+}
+
+cmd_result_t cmd_read_rtc_power(uint8_t *ctrl3_now, uint8_t *ctrl3_at_boot, bool *at_boot_valid)
+{
+    if (!s_initialized || s_cfg.read_rtc_power == NULL) {
+        return make_result(ESP_ERR_NOT_SUPPORTED, "RTC not available");
+    }
+    if (ctrl3_now == NULL || ctrl3_at_boot == NULL || at_boot_valid == NULL) {
+        return make_result(ESP_ERR_INVALID_ARG, "NULL output");
+    }
+    esp_err_t err = s_cfg.read_rtc_power(ctrl3_now, ctrl3_at_boot, at_boot_valid);
+    if (err != ESP_OK) {
+        return make_result(err, "RTC ctrl3 read failed: %s", esp_err_to_name(err));
+    }
+    return make_result(ESP_OK, "ctrl3=0x%02x", *ctrl3_now);
 }
 
 /* Per-boot accounting, independent of schedule reloads and delivery retries.

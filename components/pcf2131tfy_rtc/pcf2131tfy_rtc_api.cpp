@@ -14,40 +14,60 @@ static PCF2131_I2C s_pcf2131((uint8_t)(0xA6 >> 1));
 static bool s_rtc_ready = false;
 static esp_timer_handle_t s_sync_timer = nullptr;
 static uint32_t s_sync_period_s = 0;
-/* Serializes the periodic RTC->system readback against every write of the
- * wall clock or the RTC. Stopping the timer does not join a callback already
- * dispatched, which could otherwise apply a stale RTC sample after SNTP. */
-static SemaphoreHandle_t s_hold = nullptr;
+/* One lock for every driver call and every wall-clock write that must not
+ * interleave with an RTC readback. The driver keeps one last_error per chip,
+ * so an unserialized read could erase a failed write's error. Stopping the
+ * timer does not join a callback already dispatched; that callback re-checks
+ * s_readback_enabled under this lock. */
+static SemaphoreHandle_t s_lock = nullptr;
+static bool s_readback_enabled = false;
+
+#define RTC_LOCK_WAIT_MS 1000
 
 extern "C" bool pcf2131tfy_rtc_readback_hold(void)
 {
-    return s_hold == nullptr ||
-           xSemaphoreTakeRecursive(s_hold, pdMS_TO_TICKS(2000)) == pdTRUE;
+    if (s_lock == nullptr) {
+        /* No lock means init never ran or failed: the driver is unreachable
+         * (not ready) and no readback can touch it. */
+        return !s_rtc_ready;
+    }
+    return xSemaphoreTakeRecursive(s_lock, pdMS_TO_TICKS(RTC_LOCK_WAIT_MS)) == pdTRUE;
 }
 
 extern "C" void pcf2131tfy_rtc_readback_release(void)
 {
-    if (s_hold != nullptr) {
-        (void)xSemaphoreGiveRecursive(s_hold);
+    if (s_lock != nullptr) {
+        (void)xSemaphoreGiveRecursive(s_lock);
     }
 }
 
-static void resume_periodic_sync(void)
+/* Caller holds the lock. */
+static esp_err_t arm_timer(void);
+
+static void enable_readback_locked(void)
 {
-    if (s_sync_timer != nullptr && s_sync_period_s != 0 && !esp_timer_is_active(s_sync_timer)) {
-        (void)esp_timer_start_periodic(s_sync_timer, (uint64_t)s_sync_period_s * 1000000ULL);
+    if (s_sync_period_s == 0) {
+        return;
     }
+    s_readback_enabled = true;
+    (void)arm_timer();
 }
 
 extern "C" esp_err_t pcf2131tfy_rtc_init(void)
 {
-    if (s_hold == nullptr) {
-        s_hold = xSemaphoreCreateRecursiveMutex();
+    if (s_lock == nullptr) {
+        s_lock = xSemaphoreCreateRecursiveMutex();
     }
+    if (s_lock == nullptr) {
+        s_rtc_ready = false;
+        ESP_LOGE(TAG, "RTC lock allocation failed; RTC left unused");
+        return ESP_ERR_NO_MEM;
+    }
+    (void)xSemaphoreTakeRecursive(s_lock, portMAX_DELAY);
     s_pcf2131.begin();
-
     const esp_err_t err = s_pcf2131.last_error();
     s_rtc_ready = (err == ESP_OK);
+    (void)xSemaphoreGiveRecursive(s_lock);
 
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "RTC init backend failed: %s", esp_err_to_name(err));
@@ -62,17 +82,24 @@ extern "C" bool pcf2131tfy_rtc_is_ready(void)
     return s_rtc_ready;
 }
 
+/* Runs one driver operation under the lock and reads its error before anyone
+ * else can touch the driver. ESP_ERR_TIMEOUT means the driver was not touched. */
+#define RTC_LOCKED(expr)                                         \
+    do {                                                         \
+        if (!s_rtc_ready) return ESP_ERR_INVALID_STATE;          \
+        if (!pcf2131tfy_rtc_readback_hold()) return ESP_ERR_TIMEOUT; \
+        expr;                                                    \
+        err = s_pcf2131.last_error();                            \
+        pcf2131tfy_rtc_readback_release();                       \
+    } while (0)
+
 extern "C" esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped)
 {
     if (out_stopped == nullptr) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_rtc_ready) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    *out_stopped = s_pcf2131.oscillator_stop();
-    const esp_err_t err = s_pcf2131.last_error();
+    esp_err_t err = ESP_OK;
+    RTC_LOCKED(*out_stopped = s_pcf2131.oscillator_stop());
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "RTC oscillator-stop read failed: %s", esp_err_to_name(err));
     }
@@ -84,11 +111,9 @@ extern "C" esp_err_t pcf2131tfy_rtc_get_control3(uint8_t *out_ctrl3)
     if (out_ctrl3 == nullptr) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!s_rtc_ready) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    *out_ctrl3 = s_pcf2131.control3();
-    return s_pcf2131.last_error();
+    esp_err_t err = ESP_OK;
+    RTC_LOCKED(*out_ctrl3 = s_pcf2131.control3());
+    return err;
 }
 
 extern "C" esp_err_t pcf2131tfy_rtc_get_boot_control3(uint8_t *out_ctrl3)
@@ -105,12 +130,9 @@ extern "C" esp_err_t pcf2131tfy_rtc_get_time(time_t *out_time)
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (!s_rtc_ready) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    const time_t now = s_pcf2131.time(out_time);
-    const esp_err_t err = s_pcf2131.last_error();
+    time_t now = (time_t)(-1);
+    esp_err_t err = ESP_OK;
+    RTC_LOCKED(now = s_pcf2131.time(out_time));
 
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "RTC read failed: %s", esp_err_to_name(err));
@@ -130,6 +152,10 @@ extern "C" clock_read_fn pcf2131tfy_rtc_get_clock_read_fn(void)
     return pcf2131tfy_rtc_get_time;
 }
 
+/* A write counts only if the calendar then reads back at the requested second,
+ * or up to two seconds later (it kept ticking between write and read). */
+#define RTC_READBACK_SLACK_S 2
+
 extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
 {
     if (utc_tm == nullptr) {
@@ -138,27 +164,44 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_time(const struct tm *utc_tm)
     if (!s_rtc_ready) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        ESP_LOGW(TAG, "RTC set refused: RTC busy");
+        return ESP_ERR_TIMEOUT;
+    }
 
-    const bool held = pcf2131tfy_rtc_readback_hold();
     /* The backend validates/converts this calendar with UTC arithmetic; it must
      * never pass through mktime(), whose meaning changes after timezone_apply(). */
     struct tm t = *utc_tm;
+    struct tm want_tm = *utc_tm;
     s_pcf2131.set(&t);
     esp_err_t err = s_pcf2131.last_error();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "RTC set failed: %s", esp_err_to_name(err));
-    } else {
-        /* Push the freshly-set time into the system clock now; this also reads
-         * it back, validating the write took and that the oscillator-stop flag
-         * cleared. A verified write makes hourly readback safe again. */
-        err = pcf2131tfy_rtc_sync_system_clock();
-        if (err == ESP_OK) {
-            resume_periodic_sync();
+    time_t got = 0;
+    if (err == ESP_OK) {
+        /* Read back, which also proves the oscillator-stop flag cleared. */
+        err = pcf2131tfy_rtc_get_time(&got);
+    }
+    if (err == ESP_OK) {
+        time_t want = 0;
+        if (!PCF2131_base::calendar_to_epoch(&want_tm, &want) ||
+            got < want || got - want > RTC_READBACK_SLACK_S) {
+            ESP_LOGW(TAG, "RTC read back %lld after writing %lld",
+                     (long long)got, (long long)want);
+            err = ESP_ERR_INVALID_RESPONSE;
         }
     }
-    if (held) {
-        pcf2131tfy_rtc_readback_release();
+    if (err == ESP_OK) {
+        struct timeval tv = { .tv_sec = got, .tv_usec = 0 };
+        if (settimeofday(&tv, nullptr) != 0) {
+            err = ESP_FAIL;
+        }
     }
+    if (err == ESP_OK) {
+        /* A verified calendar makes hourly readback safe again. */
+        enable_readback_locked();
+    } else {
+        ESP_LOGW(TAG, "RTC set failed: %s", esp_err_to_name(err));
+    }
+    pcf2131tfy_rtc_readback_release();
     return err;
 }
 
@@ -171,36 +214,75 @@ extern "C" esp_err_t pcf2131tfy_rtc_set_epoch(time_t epoch_utc)
 
 extern "C" esp_err_t pcf2131tfy_rtc_sync_system_clock(void)
 {
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return s_rtc_ready ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
+    }
     time_t now = 0;
-    const esp_err_t err = pcf2131tfy_rtc_get_time(&now);
-    if (err != ESP_OK) {
-        /* RTC unreadable or time invalid (e.g. never set / OSF) — leave the
-         * system clock untouched rather than stamping data with a bogus time. */
-        return err;
+    esp_err_t err = pcf2131tfy_rtc_get_time(&now);
+    if (err == ESP_OK) {
+        struct timeval tv = { .tv_sec = now, .tv_usec = 0 };
+        if (settimeofday(&tv, nullptr) != 0) {
+            err = ESP_FAIL;
+        }
     }
-
-    struct timeval tv = { .tv_sec = now, .tv_usec = 0 };
-    if (settimeofday(&tv, nullptr) != 0) {
-        return ESP_FAIL;
-    }
-    return ESP_OK;
+    /* On failure (unreadable, never set, OSF) the system clock is untouched
+     * rather than stamped with a bogus time. */
+    pcf2131tfy_rtc_readback_release();
+    return err;
 }
 
 static void rtc_sync_timer_cb(void *arg)
 {
     (void)arg;
     /* Skip this tick rather than wait while a writer holds the clock. */
-    if (s_hold != nullptr && xSemaphoreTakeRecursive(s_hold, 0) != pdTRUE) {
+    if (s_lock == nullptr || xSemaphoreTakeRecursive(s_lock, 0) != pdTRUE) {
         return;
     }
-    const esp_err_t err = pcf2131tfy_rtc_sync_system_clock();
-    if (s_hold != nullptr) {
-        (void)xSemaphoreGiveRecursive(s_hold);
-    }
+    /* A callback dispatched before a stop can still get here after it. */
+    const esp_err_t err = s_readback_enabled ? pcf2131tfy_rtc_sync_system_clock()
+                                             : ESP_ERR_INVALID_STATE;
+    (void)xSemaphoreGiveRecursive(s_lock);
     if (err != ESP_OK) {
         /* Common + benign while the RTC is unset; quiet at DEBUG. */
         ESP_LOGD(TAG, "periodic RTC sync skipped: %s", esp_err_to_name(err));
     }
+}
+
+static esp_err_t arm_timer(void)
+{
+    const uint64_t period_us = (uint64_t)s_sync_period_s * 1000000ULL;
+    if (s_sync_timer == nullptr) {
+        const esp_timer_create_args_t args = {
+            .callback = &rtc_sync_timer_cb,
+            .arg = nullptr,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "rtc_sync",
+            .skip_unhandled_events = false,
+        };
+        const esp_err_t err = esp_timer_create(&args, &s_sync_timer);
+        if (err != ESP_OK) {
+            s_sync_timer = nullptr;
+            return err;
+        }
+        ESP_LOGI(TAG, "periodic RTC->system clock sync every %u s", (unsigned)s_sync_period_s);
+    }
+    if (esp_timer_is_active(s_sync_timer)) {
+        return ESP_OK;
+    }
+    return esp_timer_start_periodic(s_sync_timer, period_us);
+}
+
+extern "C" esp_err_t pcf2131tfy_rtc_set_periodic_sync_period(uint32_t period_seconds)
+{
+    if (period_seconds == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return ESP_ERR_TIMEOUT;
+    }
+    s_sync_period_s = period_seconds;
+    pcf2131tfy_rtc_readback_release();
+    return ESP_OK;
 }
 
 extern "C" esp_err_t pcf2131tfy_rtc_start_periodic_sync(uint32_t period_seconds)
@@ -208,40 +290,33 @@ extern "C" esp_err_t pcf2131tfy_rtc_start_periodic_sync(uint32_t period_seconds)
     if (period_seconds == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return ESP_ERR_TIMEOUT;
+    }
     s_sync_period_s = period_seconds;
-    if (s_sync_timer != nullptr) {
-        if (esp_timer_is_active(s_sync_timer)) {
-            return ESP_OK;  /* idempotent */
-        }
-        return esp_timer_start_periodic(s_sync_timer, (uint64_t)period_seconds * 1000000ULL);
-    }
-
-    const esp_timer_create_args_t args = {
-        .callback = &rtc_sync_timer_cb,
-        .arg = nullptr,
-        .dispatch_method = ESP_TIMER_TASK,
-        .name = "rtc_sync",
-        .skip_unhandled_events = false,
-    };
-    esp_err_t err = esp_timer_create(&args, &s_sync_timer);
+    s_readback_enabled = true;
+    const esp_err_t err = arm_timer();
     if (err != ESP_OK) {
-        return err;
+        s_readback_enabled = false;
     }
-
-    err = esp_timer_start_periodic(s_sync_timer, (uint64_t)period_seconds * 1000000ULL);
-    if (err != ESP_OK) {
-        esp_timer_delete(s_sync_timer);
-        s_sync_timer = nullptr;
-        return err;
-    }
-
-    ESP_LOGI(TAG, "periodic RTC->system clock sync every %u s", (unsigned)period_seconds);
-    return ESP_OK;
+    pcf2131tfy_rtc_readback_release();
+    return err;
 }
 
-extern "C" void pcf2131tfy_rtc_stop_periodic_sync(void)
+extern "C" esp_err_t pcf2131tfy_rtc_stop_periodic_sync(void)
 {
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return ESP_ERR_TIMEOUT;
+    }
+    s_readback_enabled = false;
     if (s_sync_timer != nullptr) {
         (void)esp_timer_stop(s_sync_timer);
     }
+    pcf2131tfy_rtc_readback_release();
+    return ESP_OK;
+}
+
+extern "C" bool pcf2131tfy_rtc_periodic_sync_enabled(void)
+{
+    return s_readback_enabled;
 }

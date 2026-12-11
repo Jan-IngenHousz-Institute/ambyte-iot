@@ -97,6 +97,27 @@
  * recovery if the RTC is set/validated after boot). */
 #define APP_RTC_SYNC_INTERVAL_S 3600U
 
+/* Operator RTC set (serial `rtc set`, MQTT `set_time`). The write, read-back
+ * and trust update run under one RTC lock, so an SNTP write-back cannot land
+ * between them and have its latch cleared by an older operator result. */
+static esp_err_t app_operator_set_clock(time_t epoch_utc)
+{
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t err = pcf2131tfy_rtc_set_epoch(epoch_utc);
+    clock_trust_note_operator_set(err);
+    pcf2131tfy_rtc_readback_release();
+    return err;
+}
+
+static esp_err_t app_read_rtc_power(uint8_t *ctrl3_now, uint8_t *ctrl3_at_boot,
+                                    bool *at_boot_valid)
+{
+    *at_boot_valid = pcf2131tfy_rtc_get_boot_control3(ctrl3_at_boot) == ESP_OK;
+    return pcf2131tfy_rtc_get_control3(ctrl3_now);
+}
+
 /* esp-idf's default SNTP hook is weak, which lets us enforce the same 2024
  * validity floor as the publisher BEFORE settimeofday() can move the clock.
  * The esp_netif_sntp callback runs only after the default hook, which would be
@@ -117,10 +138,16 @@ void sntp_sync_time(struct timeval *tv)
         return;
     }
 
-    /* No hourly RTC readback may land between this step and the write-back. */
-    const bool held = pcf2131tfy_rtc_readback_hold();
+    /* No RTC readback or operator set may land between this step, the
+     * write-back and the trust update. If the lock is busy, drop this sample;
+     * lwIP polls again at CONFIG_LWIP_SNTP_UPDATE_DELAY. */
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        ESP_LOGW(APP_TAG, "SNTP sample %lld dropped: RTC busy",
+                 (long long)tv->tv_sec);
+        return;
+    }
     if (settimeofday(tv, NULL) != 0) {
-        if (held) pcf2131tfy_rtc_readback_release();
+        pcf2131tfy_rtc_readback_release();
         ESP_LOGE(APP_TAG, "SNTP settimeofday failed for epoch %lld",
                  (long long)tv->tv_sec);
         return;
@@ -140,12 +167,12 @@ void sntp_sync_time(struct timeval *tv)
     if (clock_trust_note_rtc_writeback(rtc_err)) {
         (void)pcf2131tfy_rtc_start_periodic_sync(APP_RTC_SYNC_INTERVAL_S);
     } else {
-        pcf2131tfy_rtc_stop_periodic_sync();
+        (void)pcf2131tfy_rtc_stop_periodic_sync();
         ESP_LOGW(APP_TAG, "SNTP correction not written to the RTC: %s; "
                           "RTC stays unverified, periodic RTC sync stopped",
                  esp_err_to_name(rtc_err));
     }
-    if (held) pcf2131tfy_rtc_readback_release();
+    pcf2131tfy_rtc_readback_release();
     /* Authoritative write: SNTP may LOWER a poisoned floor (a clock that ran
      * fast poisons the monotonic hwm; without this, every boot re-adopts the
      * future value and the following SNTP step backwards re-wedges all
@@ -708,6 +735,9 @@ static esp_err_t app_init_i2c_and_sensors(void)
         /* Re-sync periodically: corrects drift over long uptimes and recovers the
          * clock without a reboot if the RTC is set/validated after boot. */
         pcf2131tfy_rtc_start_periodic_sync(APP_RTC_SYNC_INTERVAL_S);
+    } else if (pcf2131tfy_rtc_is_ready()) {
+        /* Readback stays off, but a verified SNTP or operator write starts it. */
+        (void)pcf2131tfy_rtc_set_periodic_sync_period(APP_RTC_SYNC_INTERVAL_S);
     }
 
     /* Install the DST rule for the configured IANA timezone so the RTC-based
@@ -1176,6 +1206,7 @@ static void on_wifi_disconnect(void *arg, esp_event_base_t base, int32_t id, voi
      * GOT_IP re-parks (or starts) it as appropriate. */
     taskENTER_CRITICAL(&s_boot_mux);
     s_mqtt_deferred = false;
+    s_sntp_pending = false;
     taskEXIT_CRITICAL(&s_boot_mux);
     /* Only log + tear down if MQTT was actually running. Wi-Fi reconnect
      * attempts before we ever got an IP also fire this event, and there's
@@ -1574,9 +1605,11 @@ void app_main(void)
     bool sntp_pending = s_sntp_pending;
     s_sntp_pending = false;
     taskEXIT_CRITICAL(&s_boot_mux);
-    /* A pending start serves only a link still current; otherwise the next
-     * GOT_IP starts SNTP. */
-    if (sntp_pending && wifi_manager_link_is_current()) app_start_sntp_once();
+    /* A pending start serves only a link still current and addressed (a
+     * disconnect clears it); otherwise the next GOT_IP starts SNTP. */
+    if (sntp_pending && wifi_manager_link_is_current() && wifi_manager_is_connected()) {
+        app_start_sntp_once();
+    }
     /* ── Brownout protection (power_protect.h) ──────────────────────────
      * Here, on BOTH sides of the I2C check: NVS and diag are up, the RTC and
      * clock_trust have just decided how far the clock can be trusted (the
@@ -1709,7 +1742,8 @@ void app_main(void)
     device_commands_config_t cmd_cfg = {
         .read_env               = bme280_get_sensor_read_fn(),
         .read_clock             = pcf2131tfy_rtc_get_clock_read_fn(),
-        .set_clock              = pcf2131tfy_rtc_set_epoch,
+        .set_clock              = app_operator_set_clock,
+        .read_rtc_power         = app_read_rtc_power,
         .read_power             = mp2731_is_ready() ? mp2731_get_power_read_fn() : NULL,
         .render_charger_diagnostics = mp2731_is_ready() ? mp2731_render_diagnostics : NULL,
         .ack_charger_diagnostics = mp2731_ack_diagnostics,

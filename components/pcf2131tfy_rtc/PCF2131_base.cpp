@@ -107,6 +107,11 @@ uint8_t PCF2131_base::control3(void)
     return _reg_r(Control_3);
 }
 
+bool PCF2131_base::calendar_to_epoch(const struct tm *value, time_t *out)
+{
+    return tm_to_utc_epoch(value, out);
+}
+
 bool PCF2131_base::boot_control3(uint8_t *out) const
 {
     if (_boot_ctrl3_valid && out != nullptr) *out = _boot_ctrl3;

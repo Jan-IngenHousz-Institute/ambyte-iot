@@ -44,14 +44,18 @@ void clock_trust_note_sntp(void);
 
 /* After SNTP set the system clock, report the result of writing it into the
  * RTC. ESP_OK clears the persisted latch for the next boot; anything else,
- * including ESP_ERR_INVALID_STATE, sets it, because the RTC still holds a time
- * that disagrees. Returns true when hourly RTC readback may run. */
+ * including ESP_ERR_INVALID_STATE, sets it, because what the RTC holds is
+ * unverified. Returns true when hourly RTC readback may run. */
 bool clock_trust_note_rtc_writeback(esp_err_t rtc_err);
 
-/* Record an explicit operator/MQTT RTC set as the current source and clear the
- * latch. Callers have already written and read back the RTC. Periodic RTC
- * drift correction does not call this, so an SNTP-derived clock remains sntp. */
-void clock_trust_note_rtc(void);
+/* Report an operator RTC set (serial `rtc set`, MQTT `set_time`). Call while
+ * holding the RTC lock taken for the write, so a concurrent SNTP write-back
+ * cannot land between the write and this update. ESP_OK: source rtc, latch
+ * cleared. ESP_ERR_INVALID_STATE, ESP_ERR_TIMEOUT, ESP_ERR_INVALID_ARG: nothing
+ * was written, nothing changes. Any other error: a write was attempted and not
+ * verified, so the latch is set. Periodic RTC drift correction does not call
+ * this, so an SNTP-derived clock remains sntp. */
+void clock_trust_note_operator_set(esp_err_t rtc_err);
 
 /* True only while NVS is known to hold the unverified latch (last read or
  * write succeeded). A boot fallback must not reach the RTC otherwise. */

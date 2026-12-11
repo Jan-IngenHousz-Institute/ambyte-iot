@@ -251,17 +251,28 @@ bool clock_trust_note_rtc_writeback(esp_err_t rtc_err)
         (void)write_latch(false);
         return true;
     }
-    /* Not written: a failed write, OSF on read-back, or no RTC this boot (which
-     * a failed probe also reports). Whatever the RTC holds disagrees with the
-     * time just accepted, so the next boot must not trust it. */
+    /* Not verified: a failed write, a read-back that differs, OSF on
+     * read-back, or no RTC this boot (which a failed probe also reports).
+     * What the RTC holds is unverified, so the next boot must not trust it. */
     (void)write_latch(true);
     return false;
 }
 
-void clock_trust_note_rtc(void)
+void clock_trust_note_operator_set(esp_err_t rtc_err)
 {
-    state_set(CLOCK_SOURCE_RTC, false);
-    (void)write_latch(false);
+    if (rtc_err == ESP_OK) {
+        state_set(CLOCK_SOURCE_RTC, false);
+        (void)write_latch(false);
+        return;
+    }
+    /* Not attempted: no RTC this boot, or the RTC lock was busy. */
+    if (rtc_err == ESP_ERR_INVALID_STATE || rtc_err == ESP_ERR_TIMEOUT ||
+        rtc_err == ESP_ERR_INVALID_ARG) {
+        return;
+    }
+    /* A write was attempted and not verified: the calendar may now hold part
+     * of it, and a valid-looking partial write must not be trusted. */
+    (void)write_latch(true);
 }
 
 bool clock_trust_unverified_is_durable(void)

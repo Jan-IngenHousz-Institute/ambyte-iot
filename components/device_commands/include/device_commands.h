@@ -32,6 +32,9 @@ typedef struct {
     sensor_read_fn              read_env;
     clock_read_fn               read_clock;
     clock_set_fn                set_clock;    /* set RTC+system clock from a UTC epoch; NULL = unsupported */
+    /* RTC Control_3 now and as read at boot (before BF was cleared); NULL = no RTC. */
+    esp_err_t                 (*read_rtc_power)(uint8_t *ctrl3_now, uint8_t *ctrl3_at_boot,
+                                                bool *at_boot_valid);
     int                       (*render_charger_diagnostics)(char *out, size_t cap, uint64_t *window_id, bool seal);
     void                      (*ack_charger_diagnostics)(uint64_t window_id);
     power_read_fn               read_power;   /* MP2731 charger telemetry; NULL = absent */
@@ -198,8 +201,11 @@ cmd_result_t cmd_set_rgb(uint8_t r, uint8_t g, uint8_t b);
 cmd_result_t cmd_read_rtc(time_t *out_time);
 /* Set the RTC (and system clock) from a UTC epoch (seconds). Validates a sane
  * range and returns the applied UTC time (ISO-8601) in .message on success. The
- * epoch MUST be UTC — the RTC is UTC by design. Used by the MQTT set_time cmd. */
+ * epoch MUST be UTC — the RTC is UTC by design. Used by MQTT set_time and the
+ * serial `rtc set`; the injected set_clock records the clock's trust. */
 cmd_result_t cmd_set_rtc(int64_t epoch_utc);
+/* RTC Control_3 (battery switch-over mode, BF, BLF), now and at boot. */
+cmd_result_t cmd_read_rtc_power(uint8_t *ctrl3_now, uint8_t *ctrl3_at_boot, bool *at_boot_valid);
 cmd_result_t cmd_device_status(bool *bme_ready, bool *rtc_ready, time_t *rtc_time);
 cmd_result_t cmd_read_env(float *temp, float *hum, float *pres);
 
