@@ -56,8 +56,8 @@ Suspicion now outlives the boot. `clock_trust` keeps a latch in NVS
   in the middle of an RTC write while the chip stayed powered). The boot
   leaves it paused, so a further reset before the latch is saved still finds
   it, and treats the calendar as invalid. The next RTC write (the boot
-  fallback, SNTP or an operator set) restarts it, and the calendar counts
-  again once a write verifies, or
+  fallback, SNTP or an operator set) tries to restart it; that I2C write can
+  fail too. The calendar counts again only once a write verifies, or
 - the I2C bus did not come up, so the RTC could not be read at all.
 
 SNTP also sets it when it cannot write the accepted time back into the RTC and

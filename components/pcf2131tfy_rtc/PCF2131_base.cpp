@@ -79,7 +79,7 @@ void PCF2131_base::begin(void)
      * with the chip still powered. The calendar holds a time that did not
      * advance, and OSF may be clear (the burst writes it clear). It is left
      * paused: a restart here would erase the only evidence before the boot
-     * guard can latch it. The next set() restarts it. */
+     * guard can latch it. The next set() tries to restart it. */
     clear_error();
     const uint8_t c1 = _reg_r(Control_1);
     if (last_error() != ESP_OK) {

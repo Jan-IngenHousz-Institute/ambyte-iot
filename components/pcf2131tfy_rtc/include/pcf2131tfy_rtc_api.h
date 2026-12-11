@@ -17,8 +17,8 @@ bool pcf2131tfy_rtc_is_ready(void);
 
 /* True if the seconds-register oscillator-stop flag is set (read without
  * clearing it), or if the RTC was found paused at boot (Control_1 STOP) and no
- * verified write has replaced its calendar. Either way the calendar is not a
- * running clock. A trust signal, not merely a readiness bit: boot telemetry
+ * verified write has replaced its calendar. Either way the calendar cannot be
+ * trusted. A trust signal, not merely a readiness bit: boot telemetry
  * keeps evidence that the RTC stopped even when a later fallback write clears
  * it. */
 esp_err_t pcf2131tfy_rtc_get_oscillator_stopped(bool *out_stopped);
