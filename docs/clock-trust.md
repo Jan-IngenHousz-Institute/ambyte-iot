@@ -54,12 +54,16 @@ Suspicion now outlives the boot. `clock_trust` keeps a latch in NVS
 - the clock is behind the high-water mark and the floor is adopted, or
 - the I2C bus did not come up, so the RTC could not be read at all.
 
-SNTP also sets it when it cannot write the accepted time back into the RTC
-(a failed write, OSF on read-back, or an RTC that is unavailable this boot):
-the RTC then still holds a time that disagrees.
+SNTP also sets it when it cannot write the accepted time back into the RTC and
+read it back (a failed write, a read-back that differs from the written time,
+OSF on read-back, or an RTC that is unavailable this boot): what the RTC holds
+is then unverified. This sets only the latch for the next boot. The running
+boot's `suspect` flag does not change, because SNTP has just given it a good
+clock. An operator set that writes the RTC and fails to verify sets the latch
+too, since the calendar may hold part of the write.
 
 Two things clear it, both only after the verified time is in the RTC: an SNTP
-sync whose RTC write-back succeeded, and an operator set (serial `rtc set`,
+sync whose RTC write-back was verified, and a verified operator set (serial `rtc set`,
 which the flash GUI uses, or MQTT `set_time`).
 
 ```mermaid
@@ -67,8 +71,8 @@ stateDiagram-v2
     [*] --> Verified
     Verified --> Unverified: boot clock is a guess<br/>(invalid RTC, flash_time, OSF disagreement,<br/>or high-water floor adopted)
     Unverified --> Unverified: restart<br/>(RTC now reads valid, still suspect)
-    Unverified --> Verified: SNTP written back to the RTC,<br/>or operator set (for the next boot)
-    Verified --> Unverified: SNTP accepted but<br/>not written back to the RTC
+    Unverified --> Verified: verified SNTP write-back<br/>or operator set (for the next boot)
+    Verified --> Unverified: SNTP or operator write<br/>to the RTC not verified
     Verified --> Verified: restart with a valid RTC
 ```
 
@@ -88,40 +92,54 @@ still there until the correction does. The boot therefore:
    Otherwise the fallback stays in the system clock and the hourly RTC readback
    is disabled, so the stale calendar cannot come back;
 4. starts SNTP only after step 2, even if Wi-Fi had an address earlier, and
-   only from one caller.
+   only from one caller. A start deferred until then runs only if the same
+   Wi-Fi link is still up and has an address; a disconnect cancels it and the
+   next address starts SNTP.
 
 When SNTP syncs, the system clock takes the new time and the source becomes
-`sntp` straight away. The latch is cleared only if the RTC write-back then
-succeeds and the clear reaches NVS. Any other write-back result sets the latch
-and stops the hourly RTC readback until a verified RTC write (SNTP or an
-operator set) resumes it. The readback is also held off while SNTP or an
-operator writes the clock, so a readback already in flight cannot apply a
-stale RTC sample afterwards.
+`sntp` straight away. The latch is cleared only if the RTC write-back is
+verified and the clear reaches NVS. A write-back counts as verified when the
+calendar reads back at the written second, or up to two seconds later. Any
+other result sets the latch and stops the hourly RTC readback until a verified
+RTC write (SNTP or an operator set) starts it again. A boot that kept its
+fallback out of the RTC also leaves readback off until such a write.
+
+Every RTC access goes through one lock: reads, writes, the hourly readback, and
+the CLI's register reads. SNTP holds it from its system-clock step through the
+write-back and the latch update, and an operator set holds it from the write
+through the latch update, so neither can land inside the other. A readback that
+was already dispatched when SNTP stopped it checks, under the lock, that
+readback is still on, and does nothing otherwise. If the lock cannot be taken
+within a second, the write is refused: SNTP drops that sample and tries again
+at its next poll, and `rtc set` or `set_time` returns a timeout.
 
 ```mermaid
 flowchart TD
     A[boot] --> B{RTC calendar valid,<br/>not behind flash_time,<br/>and OSF agrees?}
-    B -->|no| S["the clock is a guess<br/>(flash_time, if used, goes into<br/>the system clock only)"]
+    B -->|"no, or no RTC / I2C bus down"| S["the clock is a guess<br/>(flash_time, if used, goes into<br/>the system clock only)"]
     B -->|yes| C{latch set in NVS?}
     C -->|yes, or unreadable| S2[suspect, source rtc]
     C -->|no| D
-    S --> L[suspect, set latch]
+    S --> L[suspect, try to set latch]
     L --> D{clock below<br/>high-water mark?}
     S2 --> D
-    D -->|yes| H[adopt floor: source hwm, suspect, set latch]
-    D -->|no| F{fallback to write?}
+    D -->|yes| H[adopt floor: source hwm,<br/>suspect, try to set latch]
+    D -->|no| F{RTC present?}
     H --> F
-    F -->|no| RB[start hourly RTC readback]
-    F -->|yes| W{latch durable?}
-    W -->|yes| WR{RTC write OK?}
-    W -->|no| WN["keep it in the system clock,<br/>no hourly RTC readback"]
+    F -->|no| NR[no RTC readback this boot]
+    F -->|yes| F2{fallback to write?}
+    F2 -->|no| RB[start hourly RTC readback]
+    F2 -->|yes| W{latch known in NVS?}
+    W -->|yes| WR{RTC write verified?}
+    W -->|no| WN["keep it in the system clock,<br/>readback off until a verified write"]
     WR -->|yes| RB
     WR -->|no| WN
-    RB --> N
-    WN --> N
-    N[SNTP sync: source sntp] --> X{RTC write-back OK?}
-    X -->|yes| V["clear latch, readback on<br/>(this boot keeps its suspect flag)"]
-    X -->|no| K["set latch, readback off"]
+    RB -.->|if online| N
+    WN -.->|if online| N
+    NR -.->|if online| N
+    N[SNTP sync: source sntp,<br/>this boot keeps its suspect flag] --> X{RTC write-back verified?}
+    X -->|yes| V["try to clear latch, readback on"]
+    X -->|no| K["try to set latch, readback off"]
 ```
 
 The RAM copy of the latch has three states: set, clear and unknown. A failed
@@ -139,8 +157,9 @@ NVS. An unreadable latch counts as set for the boot.
 - Uploads are not blocked. `sync_runner` needs only a clock past 2024.
 
 A unit whose network blocks NTP keeps booting suspect after a fallback until an
-operator sets the time; the boot after the set is the first to report
-`suspect: false`. That is the intended trade: a guessed clock is not reported
+operator sets the time; the boot after the set is the first that can report
+`suspect: false`, provided the clear reached NVS and that boot does not fall
+back again. That is the intended trade: a guessed clock is not reported
 as a known one.
 
 ### Limits
@@ -185,6 +204,12 @@ sequence on the bench board:
 The host test `tests/test_clock_trust.py` replays the AIKO sequence against
 the production `clock_trust.c` with a fake NVS. It injects a latch set that
 fails, an erase that fails, an unreadable namespace and a mutex timeout, and
-covers SNTP without a verified RTC write-back. `nvs_commit` failures are not
-injected, and the boot write ordering and SNTP callback in `app_main.c` are
-not host-tested. A physical power-off retention test has not been run yet.
+covers SNTP without a verified RTC write-back and each operator-set outcome.
+`tests/test_rtc_api.py` runs the production RTC API and PCF2131 driver against
+fake registers, a fake lock that can act as a second task, and a fake timer. It
+covers a register read landing between a failed calendar write and its error
+check, a write that reads back a different time, a busy lock, a readback
+dispatched before a stop, and readback started by an operator set after a boot
+that refused its fallback. `nvs_commit` failures are not injected, and the boot
+write ordering, SNTP callback and operator-set wrapper in `app_main.c` are not
+host-tested. A physical power-off retention test has not been run yet.

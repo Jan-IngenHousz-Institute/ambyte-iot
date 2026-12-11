@@ -670,7 +670,7 @@ non-negative integers.
 | | `boot_count` | integer | NVS boot counter, incremented once per boot; `0` = counter unavailable (NVS error). Additive. |
 | `crash` | see §9.5 | object | Summary of the stored coredump. Additive. |
 | `clock` | `source` | string enum | `clock_src`; `rtc`, `hwm` (persisted high-water mark), or `sntp`. Unknown future values are preserved. |
-| | `suspect` | boolean | `clock_suspect`; wall clock may be wrong. Set when the boot clock is a guess (RTC calendar invalid or behind `flash_time`, OSF/read disagreement, or the high-water floor adopted), and kept across restarts (NVS `time_trust/unverified`) until an SNTP sync written back to the RTC or an operator set; an SNTP sync that cannot be written back sets it too. A boot that saw it stays suspect until it restarts. See [clock-trust.md](clock-trust.md). |
+| | `suspect` | boolean | `clock_suspect`; wall clock may be wrong. True for the whole boot when the boot clock was a guess (no RTC or I2C bus, RTC calendar invalid or behind `flash_time`, OSF/read disagreement, or the high-water floor adopted), or when the persisted latch (NVS `time_trust/unverified`) was set at boot. SNTP or an operator set during the boot does not reset it. The latch is cleared by a verified SNTP write-back to the RTC or a verified operator set, and set by an RTC write that does not verify; both changes show from the next boot. See [clock-trust.md](clock-trust.md). |
 | `software` | `firmware` | string | `app_version`; running Ambyte firmware version. |
 | | `script_sha256` | 64-char lowercase hex string | Digest of the active schedule file. |
 | | `script_version` | string | Independently released schedule version. |
