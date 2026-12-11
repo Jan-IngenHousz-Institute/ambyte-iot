@@ -163,8 +163,8 @@ static int cli_cmd_status(int argc, char **argv)
            wifi_manager_is_connected() ? "connected" : "disconnected",
            provisioned ? "yes" : "no");
     printf(" - Delivery: %s\r\n", device_commands_delivery_confirmed()
-               ? "confirmed, PUBACK within 15 min (LED green/white)"
-               : "not confirmed (LED blue/yellow)");
+               ? "confirmed, accepted PUBACK within 15 min"
+               : "not confirmed in the last 15 min");
     const char *clock_src = "rtc";
     bool clock_suspect = false;
     clock_trust_get_status(&clock_src, &clock_suspect);

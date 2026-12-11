@@ -2490,6 +2490,26 @@ static void sc_charger_no_env(void)
     EV("CHARGER_NO_ENV", "ok");
 }
 
+/* Status LED delivery probe: any accepted PUBACK counts, matched to a FIFO
+ * slot or not (the direct telemetry heartbeat has none); a refusal never does,
+ * and the indication lapses 15 min after the last acceptance. */
+static void sc_delivery_led(void)
+{
+    boot(&(boot_t){.card = true, .no_env = true});
+    B.connected = true;
+    wait_ms(1000);                       /* virtual boot time starts at 0 = "none" */
+    CHECK(!device_commands_delivery_confirmed(), "delivery confirmed before any PUBACK");
+    B.ack(900001, ESP_ERR_NOT_ALLOWED, B.ack_ctx);
+    CHECK(!device_commands_delivery_confirmed(), "refused unmatched PUBACK counted as delivery");
+    B.ack(900002, ESP_OK, B.ack_ctx);
+    CHECK(device_commands_delivery_confirmed(), "accepted unmatched PUBACK not counted");
+    wait_ms(14 * 60 * 1000);
+    CHECK(device_commands_delivery_confirmed(), "delivery lapsed inside 15 min");
+    wait_ms(2 * 60 * 1000);
+    CHECK(!device_commands_delivery_confirmed(), "delivery still confirmed after 15 min");
+    EV("DELIVERY_LED", "ok");
+}
+
 static void *volatile g_leak_sink;
 
 /* ════════════════════════ main ══════════════════════════════════════════ */
@@ -2514,6 +2534,7 @@ int main(int argc, char **argv)
     const char *s = g_scenario;
     if (!strcmp(s, "charger_no_env")) sc_charger_no_env();
     else if (!strcmp(s, "charger_diagnostics")) sc_charger_diagnostics();
+    else if (!strcmp(s, "delivery_led")) sc_delivery_led();
     else if (!strcmp(s, "I1")) sc_I1();
     else if (!strcmp(s, "I2")) sc_I2();
     else if (!strcmp(s, "I3")) sc_I3();

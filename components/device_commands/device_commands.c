@@ -159,7 +159,8 @@ static size_t         s_early_ack_count;
  * connectivity watchdog uses "time since" this to detect a device that should be
  * publishing but can't, and reboot it. Seeded to boot time in init. */
 static int64_t s_last_publish_ok_ms  = 0;
-/* Monotonic ms of the last ACCEPTED PUBACK (reason < 0x80); 0 = none this boot.
+/* Monotonic ms of the last ACCEPTED PUBACK (reason < 0x80) for ANY publish,
+ * FIFO or not (the direct telemetry heartbeat has no slot); 0 = none this boot.
  * Unlike the watchdog clock it is not seeded at boot and a refused PUBACK does
  * not count: it backs the green LED, which must mean data reached AWS (field
  * 2026-12: green on a Wi-Fi with no internet hid a three-day outage). */
@@ -358,13 +359,13 @@ static void on_publish_ack(int msg_id, esp_err_t status, void *ctx)
      * synced — see cmd_process_pending_acks. */
     int64_t acked_at_ms = (status == ESP_OK || status == ESP_ERR_NOT_ALLOWED) ? mono_ms() : 0;
     portENTER_CRITICAL(&s_inflight_mtx);
+    if (status == ESP_OK) s_last_delivered_ms = acked_at_ms;
     matched_idx = inflight_find_msg_locked(msg_id);
     if (matched_idx >= 0) {
         detached = s_inflight[matched_idx];
         completion.measure_id = detached.measure_id;
         inflight_clear_locked((size_t)matched_idx);
         if (acked_at_ms != 0) s_last_publish_ok_ms = acked_at_ms;
-        if (status == ESP_OK) s_last_delivered_ms = acked_at_ms;
         matched = true;
     } else {
         /* esp_mqtt_client_publish unlocks its API mutex just before returning.
@@ -1989,7 +1990,6 @@ cmd_result_t cmd_mqtt_publish_next_event(void)
                 if (early_completion.status == ESP_OK || early_completion.refused) {
                     s_last_publish_ok_ms = finalized_at_ms;   /* link proven, see on_publish_ack */
                 }
-                if (early_completion.status == ESP_OK) s_last_delivered_ms = finalized_at_ms;
                 early_matched = true;
                 break;
             }
