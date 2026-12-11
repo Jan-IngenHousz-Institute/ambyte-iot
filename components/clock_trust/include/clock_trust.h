@@ -14,15 +14,15 @@ extern "C" {
 #define CLOCK_TRUST_VALID_FLOOR_S 1704067200LL /* 2024-01-01T00:00:00Z */
 
 /* Apply the persisted high-water mark as a boot-time lower bound. Call once,
- * after RTC/flash_time bootstrap and before measurements can start. `rtc_suspect`
- * is sticky boot evidence that the RTC calendar was not trustworthy at boot
- * (OSF set, unreadable, or OSF/read disagreement).
+ * after the RTC read and any flash_time fallback into the SYSTEM clock, before
+ * any fallback is written into the RTC and before SNTP starts. `rtc_suspect`
+ * is sticky boot evidence that the boot clock is a guess (RTC calendar invalid
+ * or behind flash_time, OSF/read disagreement).
  * When `out_adopted` is true, `out_floor` is the epoch installed in the system
- * clock; the composition root should also write that floor to the RTC so a
- * later periodic RTC sync cannot roll the clock back.
- * Any of those, or adopting the floor, latches "unverified" in NVS. The latch
- * survives restarts (a fallback written into the RTC reads back as a valid
- * calendar) and only SNTP or an explicit operator set clears it. */
+ * clock. Either, or adopting the floor, latches "unverified" in NVS: the latch
+ * survives restarts because a fallback written into the RTC reads back as a
+ * valid calendar. Write a fallback into the RTC only if
+ * clock_trust_unverified_is_durable() then returns true. */
 esp_err_t clock_trust_boot_guard(bool rtc_suspect, bool *out_adopted,
                                  time_t *out_floor);
 
@@ -38,15 +38,23 @@ esp_err_t clock_trust_refresh_hwm_at(time_t epoch_utc);
  * above; only the SNTP acceptance path may call this. */
 esp_err_t clock_trust_set_hwm_authoritative(time_t epoch_utc);
 
-/* Record that the running system clock was accepted from SNTP. This changes
- * clock_src and clears the persisted unverified latch for the next boot, but
- * deliberately does not clear this boot's sticky suspicion. */
+/* Record that the running system clock was accepted from SNTP. Changes
+ * clock_src only: this boot's sticky suspicion and the persisted latch stay. */
 void clock_trust_note_sntp(void);
 
-/* Record an explicit operator/MQTT RTC set as the current source. Periodic RTC
- * drift correction does not call this, so an SNTP-derived clock remains sntp.
- * An operator set is verification, so it also clears the persisted latch. */
+/* Clear the persisted latch for the next boot. Call only once the verified
+ * time is in the RTC, so a reset in between cannot leave an old fallback in
+ * the RTC with no latch. */
+esp_err_t clock_trust_note_verified(void);
+
+/* Record an explicit operator/MQTT RTC set as the current source and clear the
+ * latch. Callers have already written and read back the RTC. Periodic RTC
+ * drift correction does not call this, so an SNTP-derived clock remains sntp. */
 void clock_trust_note_rtc(void);
+
+/* True only while NVS is known to hold the unverified latch (last read or
+ * write succeeded). A boot fallback must not reach the RTC otherwise. */
+bool clock_trust_unverified_is_durable(void);
 
 /* Cheap, allocation-free STATUS snapshot. `out_source` points at immutable
  * storage and is always one of "rtc", "hwm", or "sntp". */

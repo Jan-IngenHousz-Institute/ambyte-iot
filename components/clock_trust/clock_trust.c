@@ -30,7 +30,10 @@ typedef enum {
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 static clock_source_t s_source = CLOCK_SOURCE_RTC;
 static bool s_suspect = false;
-static bool s_latched = false; /* RAM mirror of the NVS unverified latch */
+/* RAM mirror of the NVS unverified latch. UNKNOWN until read, and after any
+ * failed read or write: then the next set or clear always goes to NVS. */
+typedef enum { LATCH_UNKNOWN = 0, LATCH_CLEAR, LATCH_SET } latch_state_t;
+static latch_state_t s_latch = LATCH_UNKNOWN;
 static SemaphoreHandle_t s_nvs_mtx;
 
 static const char *source_name(clock_source_t source)
@@ -84,32 +87,40 @@ static esp_err_t read_latch(bool *out)
     return err;
 }
 
-/* Transition-only writer. A failed set keeps the RAM mirror clear so the next
- * boot guard retries; a failed clear keeps it set so the next SNTP retries. */
-static void write_latch(bool set)
+/* Transition-only writer: skips NVS only when the mirror already knows the
+ * stored value. A boot fallback may be written into the RTC only after a set
+ * returned ESP_OK, see clock_trust_unverified_is_durable(). */
+static esp_err_t write_latch(bool set)
 {
-    if (s_latched == set) return;
+    const latch_state_t want = set ? LATCH_SET : LATCH_CLEAR;
     bool locked = s_nvs_mtx != NULL &&
                   xSemaphoreTake(s_nvs_mtx, pdMS_TO_TICKS(5000)) == pdTRUE;
-    if (s_nvs_mtx != NULL && !locked) return;
-    nvs_handle_t nvs;
-    esp_err_t err = nvs_open(CLOCK_TRUST_NVS_NS, NVS_READWRITE, &nvs);
-    if (err == ESP_OK) {
-        if (set) {
-            err = nvs_set_u32(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED, 1);
-        } else {
-            err = nvs_erase_key(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED);
-            if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-        }
-        if (err == ESP_OK) err = nvs_commit(nvs);
-        nvs_close(nvs);
+    if (s_nvs_mtx != NULL && !locked) {
+        ESP_LOGW(TAG, "unverified latch %s skipped: NVS busy", set ? "set" : "clear");
+        return ESP_ERR_TIMEOUT;
     }
-    if (err == ESP_OK) s_latched = set;
+    esp_err_t err = ESP_OK;
+    if (s_latch != want) {
+        nvs_handle_t nvs;
+        err = nvs_open(CLOCK_TRUST_NVS_NS, NVS_READWRITE, &nvs);
+        if (err == ESP_OK) {
+            if (set) {
+                err = nvs_set_u32(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED, 1);
+            } else {
+                err = nvs_erase_key(nvs, CLOCK_TRUST_NVS_KEY_UNVERIFIED);
+                if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+            }
+            if (err == ESP_OK) err = nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+        s_latch = (err == ESP_OK) ? want : LATCH_UNKNOWN;
+    }
     if (locked) xSemaphoreGive(s_nvs_mtx);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "unverified latch %s failed: %s", set ? "set" : "clear",
                  esp_err_to_name(err));
     }
+    return err;
 }
 
 esp_err_t clock_trust_boot_guard(bool rtc_suspect, bool *out_adopted,
@@ -129,15 +140,16 @@ esp_err_t clock_trust_boot_guard(bool rtc_suspect, bool *out_adopted,
         /* Unreadable trust evidence is not evidence of trust. */
         ESP_LOGW(TAG, "unverified latch read failed: %s", esp_err_to_name(latch_err));
         latched = true;
+        s_latch = LATCH_UNKNOWN;
     } else {
-        s_latched = latched;
+        s_latch = latched ? LATCH_SET : LATCH_CLEAR;
     }
     if (latched) {
         ESP_LOGW(TAG, "clock not verified since an earlier fallback; "
                       "suspect until SNTP or an operator set");
     }
     state_set(CLOCK_SOURCE_RTC, rtc_suspect || latched);
-    if (rtc_suspect) write_latch(true);
+    if (rtc_suspect) (void)write_latch(true);
 
     uint32_t hwm = 0;
     esp_err_t err = read_hwm(&hwm);
@@ -155,7 +167,7 @@ esp_err_t clock_trust_boot_guard(bool rtc_suspect, bool *out_adopted,
             return ESP_FAIL;
         }
         state_set(CLOCK_SOURCE_HWM, true);
-        write_latch(true);
+        (void)write_latch(true);
         if (out_adopted != NULL) *out_adopted = true;
         if (out_floor != NULL) *out_floor = (time_t)hwm;
         ESP_LOGE(TAG, "CLOCK ROLLBACK: boot clock %lld < high-water %lu; "
@@ -231,13 +243,27 @@ esp_err_t clock_trust_refresh_hwm(void)
 void clock_trust_note_sntp(void)
 {
     state_set(CLOCK_SOURCE_SNTP, false);
-    write_latch(false);
+}
+
+esp_err_t clock_trust_note_verified(void)
+{
+    return write_latch(false);
 }
 
 void clock_trust_note_rtc(void)
 {
     state_set(CLOCK_SOURCE_RTC, false);
-    write_latch(false);
+    (void)write_latch(false);
+}
+
+bool clock_trust_unverified_is_durable(void)
+{
+    bool locked = s_nvs_mtx != NULL &&
+                  xSemaphoreTake(s_nvs_mtx, pdMS_TO_TICKS(5000)) == pdTRUE;
+    if (s_nvs_mtx != NULL && !locked) return false;
+    bool durable = s_latch == LATCH_SET;
+    if (locked) xSemaphoreGive(s_nvs_mtx);
+    return durable;
 }
 
 void clock_trust_get_status(const char **out_source, bool *out_suspect)

@@ -53,6 +53,10 @@ esp_err_t pcf2131tfy_rtc_sync_system_clock(void);
  * period_seconds must be > 0. */
 esp_err_t pcf2131tfy_rtc_start_periodic_sync(uint32_t period_seconds);
 
+/* Stop the periodic re-sync, e.g. while the RTC may hold a stale fallback.
+ * A later start resumes it. */
+void pcf2131tfy_rtc_stop_periodic_sync(void);
+
 #ifdef __cplusplus
 }
 #endif

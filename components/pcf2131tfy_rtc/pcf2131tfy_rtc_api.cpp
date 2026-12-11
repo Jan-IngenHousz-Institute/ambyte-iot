@@ -164,7 +164,10 @@ extern "C" esp_err_t pcf2131tfy_rtc_start_periodic_sync(uint32_t period_seconds)
         return ESP_ERR_INVALID_ARG;
     }
     if (s_sync_timer != nullptr) {
-        return ESP_OK;  /* idempotent */
+        if (esp_timer_is_active(s_sync_timer)) {
+            return ESP_OK;  /* idempotent */
+        }
+        return esp_timer_start_periodic(s_sync_timer, (uint64_t)period_seconds * 1000000ULL);
     }
 
     const esp_timer_create_args_t args = {
@@ -188,4 +191,11 @@ extern "C" esp_err_t pcf2131tfy_rtc_start_periodic_sync(uint32_t period_seconds)
 
     ESP_LOGI(TAG, "periodic RTC->system clock sync every %u s", (unsigned)period_seconds);
     return ESP_OK;
+}
+
+extern "C" void pcf2131tfy_rtc_stop_periodic_sync(void)
+{
+    if (s_sync_timer != nullptr) {
+        (void)esp_timer_stop(s_sync_timer);
+    }
 }
