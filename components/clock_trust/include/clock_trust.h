@@ -42,10 +42,11 @@ esp_err_t clock_trust_set_hwm_authoritative(time_t epoch_utc);
  * clock_src only: this boot's sticky suspicion and the persisted latch stay. */
 void clock_trust_note_sntp(void);
 
-/* Clear the persisted latch for the next boot. Call only once the verified
- * time is in the RTC, so a reset in between cannot leave an old fallback in
- * the RTC with no latch. */
-esp_err_t clock_trust_note_verified(void);
+/* After SNTP set the system clock, report the result of writing it into the
+ * RTC. ESP_OK clears the persisted latch for the next boot; anything else,
+ * including ESP_ERR_INVALID_STATE, sets it, because the RTC still holds a time
+ * that disagrees. Returns true when hourly RTC readback may run. */
+bool clock_trust_note_rtc_writeback(esp_err_t rtc_err);
 
 /* Record an explicit operator/MQTT RTC set as the current source and clear the
  * latch. Callers have already written and read back the RTC. Periodic RTC

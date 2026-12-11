@@ -54,8 +54,14 @@ esp_err_t pcf2131tfy_rtc_sync_system_clock(void);
 esp_err_t pcf2131tfy_rtc_start_periodic_sync(uint32_t period_seconds);
 
 /* Stop the periodic re-sync, e.g. while the RTC may hold a stale fallback.
- * A later start resumes it. */
+ * A later start, or a verified pcf2131tfy_rtc_set_time(), resumes it. */
 void pcf2131tfy_rtc_stop_periodic_sync(void);
+
+/* Hold off the periodic readback while the caller sets the wall clock and the
+ * RTC together (recursive; set_time takes it too). Returns false only on a
+ * timeout, after which the caller proceeds unserialized. */
+bool pcf2131tfy_rtc_readback_hold(void);
+void pcf2131tfy_rtc_readback_release(void);
 
 #ifdef __cplusplus
 }

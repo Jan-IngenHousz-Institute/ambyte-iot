@@ -117,7 +117,10 @@ void sntp_sync_time(struct timeval *tv)
         return;
     }
 
+    /* No hourly RTC readback may land between this step and the write-back. */
+    const bool held = pcf2131tfy_rtc_readback_hold();
     if (settimeofday(tv, NULL) != 0) {
+        if (held) pcf2131tfy_rtc_readback_release();
         ESP_LOGE(APP_TAG, "SNTP settimeofday failed for epoch %lld",
                  (long long)tv->tv_sec);
         return;
@@ -131,13 +134,18 @@ void sntp_sync_time(struct timeval *tv)
      * is UTC-pure (no process-global TZ changes) and reads the calendar back;
      * failure does not undo the accepted system-clock correction. */
     esp_err_t rtc_err = pcf2131tfy_rtc_set_epoch(tv->tv_sec);
-    if (rtc_err != ESP_OK && rtc_err != ESP_ERR_INVALID_STATE) {
-        /* The RTC may still hold a boot fallback: never read it back. */
+    /* Only a verified write-back lets the next boot trust the RTC; anything
+     * else (INVALID_STATE included: a failed probe reports it too) latches
+     * "unverified" and stops readback of whatever the RTC still holds. */
+    if (clock_trust_note_rtc_writeback(rtc_err)) {
+        (void)pcf2131tfy_rtc_start_periodic_sync(APP_RTC_SYNC_INTERVAL_S);
+    } else {
         pcf2131tfy_rtc_stop_periodic_sync();
-        ESP_LOGW(APP_TAG, "SNTP correction could not be written to RTC: %s; "
-                          "periodic RTC sync stopped",
+        ESP_LOGW(APP_TAG, "SNTP correction not written to the RTC: %s; "
+                          "RTC stays unverified, periodic RTC sync stopped",
                  esp_err_to_name(rtc_err));
     }
+    if (held) pcf2131tfy_rtc_readback_release();
     /* Authoritative write: SNTP may LOWER a poisoned floor (a clock that ran
      * fast poisons the monotonic hwm; without this, every boot re-adopts the
      * future value and the following SNTP step backwards re-wedges all
@@ -146,14 +154,6 @@ void sntp_sync_time(struct timeval *tv)
     if (hwm_err != ESP_OK) {
         ESP_LOGW(APP_TAG, "SNTP correction could not refresh time high-water: %s",
                  esp_err_to_name(hwm_err));
-    }
-    /* Only now may the next boot trust the RTC: clearing before the write-back
-     * would let a reset in between leave the old fallback there, unlatched. */
-    if (rtc_err == ESP_OK) {
-        (void)clock_trust_note_verified();
-        (void)pcf2131tfy_rtc_start_periodic_sync(APP_RTC_SYNC_INTERVAL_S);
-    } else if (rtc_err == ESP_ERR_INVALID_STATE) {
-        (void)clock_trust_note_verified(); /* no RTC: every boot guesses anyway */
     }
     ESP_LOGI(APP_TAG, "SNTP synchronized epoch %lld; write-back attempted",
              (long long)tv->tv_sec);
@@ -584,6 +584,11 @@ static esp_err_t app_init_i2c_and_sensors(void)
 {
     esp_err_t err = i2c_bus_init(&s_i2c_bus_cfg);
     if (err != ESP_OK) {
+        /* No RTC reachable: the clock is whatever survived the reset, a guess.
+         * The guard still applies the floor and latches it before SNTP. */
+        bool adopted = false;
+        time_t floor = 0;
+        (void)clock_trust_boot_guard(true, &adopted, &floor);
         return err;
     }
     ESP_LOGI(APP_TAG, "I2C bus initialized");
@@ -1097,9 +1102,17 @@ static bool s_sntp_started;
 static bool s_clock_bootstrapped;
 static bool s_sntp_pending;
 
+static bool s_sntp_starting;
+
 static void app_start_sntp_once(void)
 {
-    if (s_sntp_started) return;
+    /* GOT_IP (event loop) and the post-bootstrap hand-off (app_main) can both
+     * call this; esp_netif_sntp_init is not reentrant. One caller claims it. */
+    taskENTER_CRITICAL(&s_boot_mux);
+    const bool claimed = !s_sntp_started && !s_sntp_starting;
+    if (claimed) s_sntp_starting = true;
+    taskEXIT_CRITICAL(&s_boot_mux);
+    if (!claimed) return;
 
     /* Initialize only after GOT_IP: starting earlier just creates DNS/UDP churn
      * against a link that cannot answer. One pool server is enough; lwIP keeps
@@ -1109,13 +1122,15 @@ static void app_start_sntp_once(void)
     config.wait_for_sync = false;
     config.smooth_sync = false;
     esp_err_t err = esp_netif_sntp_init(&config);
+    taskENTER_CRITICAL(&s_boot_mux);
+    s_sntp_starting = false;
+    /* INVALID_STATE: another owner initialized esp_netif_sntp first. Treat it
+     * as running; repeated GOT_IP events must never restart/reset service. */
+    s_sntp_started = (err == ESP_OK || err == ESP_ERR_INVALID_STATE);
+    taskEXIT_CRITICAL(&s_boot_mux);
     if (err == ESP_OK) {
-        s_sntp_started = true;
         ESP_LOGI(APP_TAG, "SNTP started (pool.ntp.org, immediate mode)");
     } else if (err == ESP_ERR_INVALID_STATE) {
-        /* Another composition owner initialized esp_netif_sntp first. Treat it
-         * as running; repeated GOT_IP events must never restart/reset service. */
-        s_sntp_started = true;
         ESP_LOGW(APP_TAG, "SNTP already initialized");
     } else {
         ESP_LOGW(APP_TAG, "SNTP start failed: %s; retrying on next GOT_IP",
@@ -1559,7 +1574,9 @@ void app_main(void)
     bool sntp_pending = s_sntp_pending;
     s_sntp_pending = false;
     taskEXIT_CRITICAL(&s_boot_mux);
-    if (sntp_pending) app_start_sntp_once();
+    /* A pending start serves only a link still current; otherwise the next
+     * GOT_IP starts SNTP. */
+    if (sntp_pending && wifi_manager_link_is_current()) app_start_sntp_once();
     /* ── Brownout protection (power_protect.h) ──────────────────────────
      * Here, on BOTH sides of the I2C check: NVS and diag are up, the RTC and
      * clock_trust have just decided how far the clock can be trusted (the

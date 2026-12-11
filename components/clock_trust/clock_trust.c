@@ -245,9 +245,17 @@ void clock_trust_note_sntp(void)
     state_set(CLOCK_SOURCE_SNTP, false);
 }
 
-esp_err_t clock_trust_note_verified(void)
+bool clock_trust_note_rtc_writeback(esp_err_t rtc_err)
 {
-    return write_latch(false);
+    if (rtc_err == ESP_OK) {
+        (void)write_latch(false);
+        return true;
+    }
+    /* Not written: a failed write, OSF on read-back, or no RTC this boot (which
+     * a failed probe also reports). Whatever the RTC holds disagrees with the
+     * time just accepted, so the next boot must not trust it. */
+    (void)write_latch(true);
+    return false;
 }
 
 void clock_trust_note_rtc(void)
