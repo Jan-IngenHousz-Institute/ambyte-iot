@@ -488,6 +488,11 @@ class EvqIntegration(unittest.TestCase):
         self.assert_clean_and_repeatable(results, "charger diagnostics")
         self.assertIn("CHARGER_DIAGNOSTICS=ok", results[0]["stdout"])
 
+    def test_delivery_led_counts_any_accepted_puback(self):
+        results = self.run_row("delivery-led", "delivery_led")
+        self.assert_clean_and_repeatable(results, "delivery LED probe")
+        self.assertIn("DELIVERY_LED=ok", results[0]["stdout"])
+
     def test_I5_status_heartbeat_every_state(self):
         snaps, _, worst_tel, worst_emit = self._snapshots()
         for name, want in self.EXPECT.items():

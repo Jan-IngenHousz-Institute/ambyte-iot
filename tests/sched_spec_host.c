@@ -2149,6 +2149,68 @@ static void test_due_monotonic_clock(void)
     free(p);
 }
 
+/* Field report 2026-12 (AIKO D3, Nergena): a 47 s every-minute job and an
+ * every-10-minute MPF listed after it. Re-arming from the late fire time made
+ * each job's sub-second delay grow by the wake latency, so the two dues drifted
+ * apart and the MPF ran either ~3 s or ~50 s after the minute depending on
+ * how far each job had crept. Wall-cron dues must stay on the anchor grid, so
+ * jobs due in the same second always land in one poll and run in file order. */
+static void test_due_cron_grid_no_creep(void)
+{
+    const char *yaml =
+        "schema: jii.ambyte-schedule/v1-draft\n"
+        "jobs:\n"
+        "  steady_state:\n"
+        "    schedule:\n"
+        "      cron: \"* * * * *\"\n"
+        "    steps:\n"
+        "      - uses: device/log\n"
+        "        with:\n"
+        "          message: ss\n"
+        "  saturating_flash:\n"
+        "    schedule:\n"
+        "      cron: \"*/10 * * * *\"\n"
+        "    steps:\n"
+        "      - uses: device/log\n"
+        "        with:\n"
+        "          message: mpf\n";
+    const int64_t us = 1000000;
+    const int64_t mono0 = 5000000 + 123456; /* anchor taken mid-second */
+    const int64_t t0 = time_sync_make(2026, 12, 4, 10, 0, 0);
+    const int64_t latency_us = 7000;
+    sched_program_t *p = calloc(1, sizeof(*p));
+    sched_due_t *d = calloc(1, sizeof(*d));
+    char err[256];
+    CHECK(d != NULL && p != NULL);
+    if (d == NULL || p == NULL) { free(d); free(p); return; }
+    CHECK(sched_compile_text(yaml, strlen(yaml), p, err, sizeof(err)) == ESP_OK);
+    sched_due_init_mono(d, p, identity_localize, NULL, t0, mono0);
+
+    int64_t now = mono0;
+    int both_together = 0, mpf_alone = 0, mpf_runs = 0;
+    for (int iter = 0; iter < 4000 && mpf_runs < 144; iter++) {
+        int64_t next = sched_due_next_mono(d, now);
+        if (next == SCHED_DUE_NONE_US) break;
+        if (next > now) now = next;
+        now += latency_us;
+        uint32_t mask = sched_due_poll_mono(d, now);
+        if (mask & 2u) {
+            mpf_runs++;
+            if (mask & 1u) both_together++; else mpf_alone++;
+        }
+        if (mask & 1u) now += 47 * us;
+        if (mask & 2u) now += 12 * us;
+    }
+    CHECK(mpf_runs == 144);
+    CHECK(both_together == mpf_runs);
+    CHECK(mpf_alone == 0);
+    /* After a day the every-minute due has not crept off its second. */
+    CHECK((d->jobs[0].due_us[0] - mono0) % us == 0);
+    CHECK((d->jobs[1].due_us[0] - mono0) % us == 0);
+    free(d);
+    free(p);
+}
+
 /* DST through the due model with the libc offset: fall-back fires the
  * doubled wall minute once; spring-forward counts the nonexistent slot as
  * skipped, never fired. */
@@ -2246,6 +2308,7 @@ int main(void)
     test_due_model();
     test_due_reanchor();
     test_due_monotonic_clock();
+    test_due_cron_grid_no_creep();
     test_due_dst();
     test_actions_dump();
 

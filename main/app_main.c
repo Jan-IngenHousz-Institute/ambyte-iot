@@ -97,6 +97,27 @@
  * recovery if the RTC is set/validated after boot). */
 #define APP_RTC_SYNC_INTERVAL_S 3600U
 
+/* Operator RTC set (serial `rtc set`, MQTT `set_time`). The write, read-back
+ * and trust update run under one RTC lock, so an SNTP write-back cannot land
+ * between them and have its latch cleared by an older operator result. */
+static esp_err_t app_operator_set_clock(time_t epoch_utc)
+{
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t err = pcf2131tfy_rtc_set_epoch(epoch_utc);
+    clock_trust_note_operator_set(err);
+    pcf2131tfy_rtc_readback_release();
+    return err;
+}
+
+static esp_err_t app_read_rtc_power(uint8_t *ctrl3_now, uint8_t *ctrl3_at_boot,
+                                    bool *at_boot_valid)
+{
+    *at_boot_valid = pcf2131tfy_rtc_get_boot_control3(ctrl3_at_boot) == ESP_OK;
+    return pcf2131tfy_rtc_get_control3(ctrl3_now);
+}
+
 /* esp-idf's default SNTP hook is weak, which lets us enforce the same 2024
  * validity floor as the publisher BEFORE settimeofday() can move the clock.
  * The esp_netif_sntp callback runs only after the default hook, which would be
@@ -117,7 +138,16 @@ void sntp_sync_time(struct timeval *tv)
         return;
     }
 
+    /* No RTC readback or operator set may land between this step, the
+     * write-back and the trust update. If the lock is busy, drop this sample;
+     * lwIP polls again at CONFIG_LWIP_SNTP_UPDATE_DELAY. */
+    if (!pcf2131tfy_rtc_readback_hold()) {
+        ESP_LOGW(APP_TAG, "SNTP sample %lld dropped: RTC busy",
+                 (long long)tv->tv_sec);
+        return;
+    }
     if (settimeofday(tv, NULL) != 0) {
+        pcf2131tfy_rtc_readback_release();
         ESP_LOGE(APP_TAG, "SNTP settimeofday failed for epoch %lld",
                  (long long)tv->tv_sec);
         return;
@@ -131,10 +161,18 @@ void sntp_sync_time(struct timeval *tv)
      * is UTC-pure (no process-global TZ changes) and reads the calendar back;
      * failure does not undo the accepted system-clock correction. */
     esp_err_t rtc_err = pcf2131tfy_rtc_set_epoch(tv->tv_sec);
-    if (rtc_err != ESP_OK && rtc_err != ESP_ERR_INVALID_STATE) {
-        ESP_LOGW(APP_TAG, "SNTP correction could not be written to RTC: %s",
+    /* Only a verified write-back lets the next boot trust the RTC; anything
+     * else (INVALID_STATE included: a failed probe reports it too) latches
+     * "unverified" and stops readback of whatever the RTC still holds. */
+    if (clock_trust_note_rtc_writeback(rtc_err)) {
+        (void)pcf2131tfy_rtc_start_periodic_sync(APP_RTC_SYNC_INTERVAL_S);
+    } else {
+        (void)pcf2131tfy_rtc_stop_periodic_sync();
+        ESP_LOGW(APP_TAG, "SNTP correction not written to the RTC: %s; "
+                          "RTC stays unverified, periodic RTC sync stopped",
                  esp_err_to_name(rtc_err));
     }
+    pcf2131tfy_rtc_readback_release();
     /* Authoritative write: SNTP may LOWER a poisoned floor (a clock that ran
      * fast poisons the monotonic hwm; without this, every boot re-adopts the
      * future value and the following SNTP step backwards re-wedges all
@@ -573,6 +611,11 @@ static esp_err_t app_init_i2c_and_sensors(void)
 {
     esp_err_t err = i2c_bus_init(&s_i2c_bus_cfg);
     if (err != ESP_OK) {
+        /* No RTC reachable: the clock is whatever survived the reset, a guess.
+         * The guard still applies the floor and latches it before SNTP. */
+        bool adopted = false;
+        time_t floor = 0;
+        (void)clock_trust_boot_guard(true, &adopted, &floor);
         return err;
     }
     ESP_LOGI(APP_TAG, "I2C bus initialized");
@@ -596,6 +639,13 @@ static esp_err_t app_init_i2c_and_sensors(void)
 
     bool start_rtc_periodic_sync = false;
     bool rtc_trust_mismatch = false;
+    /* The boot clock is a guess: no RTC, an invalid calendar, or flash_time
+     * filled in. It stays suspect, across restarts, until SNTP confirms it. */
+    bool boot_clock_guessed = true;
+    /* Fallback epoch for the RTC. Written only after clock_trust has durably
+     * latched "unverified": a reset in between would otherwise leave a guess
+     * in the RTC that the next boot reads as a valid calendar. */
+    time_t rtc_fallback_epoch = 0;
     if (pcf2131tfy_rtc_is_ready()) {
         bool osf_stopped = false;
         esp_err_t osf_err = pcf2131tfy_rtc_get_oscillator_stopped(&osf_stopped);
@@ -604,6 +654,7 @@ static esp_err_t app_init_i2c_and_sensors(void)
          * on this). A never-set RTC reports its time as invalid (OSF) and is
          * skipped. */
         bool clock_ok = (pcf2131tfy_rtc_sync_system_clock() == ESP_OK);
+        boot_clock_guessed = !clock_ok;
         /* OSF=true should make the read invalid; OSF=false should make a
          * well-formed calendar readable. Any disagreement means the hardware
          * trust flag did not describe the calendar we actually consumed. Keep
@@ -625,20 +676,16 @@ static esp_err_t app_init_i2c_and_sensors(void)
         }
 
         if (flash_time != 0 && (!clock_ok || time(NULL) < (time_t)flash_time)) {
-            struct tm tm_utc;
-            time_t ft = (time_t)flash_time;
-            gmtime_r(&ft, &tm_utc);
-            /* Writing the RTC clears the oscillator-stop flag and re-syncs the
-             * system clock — this is how a factory-fresh RTC comes online. */
-            if (pcf2131tfy_rtc_set_time(&tm_utc) == ESP_OK) {
-                ESP_LOGW(APP_TAG, "RTC %s — set from flash time %lu "
-                                  "(accurate to the build->boot delay)",
-                         clock_ok ? "behind the flash time" : "invalid",
-                         (unsigned long)flash_time);
-            } else {
-                ESP_LOGW(APP_TAG, "RTC bootstrap from flash time failed — "
-                                  "set the clock with `rtc set <epoch>`");
-            }
+            /* System clock now; the RTC (which clears OSF when written, how a
+             * factory-fresh RTC comes online) after the trust guard below. */
+            struct timeval tv = { .tv_sec = (time_t)flash_time };
+            settimeofday(&tv, NULL);
+            boot_clock_guessed = true;
+            rtc_fallback_epoch = (time_t)flash_time;
+            ESP_LOGW(APP_TAG, "RTC %s — system clock set from flash time %lu "
+                              "(accurate to the build->boot delay)",
+                     clock_ok ? "behind the flash time" : "invalid",
+                     (unsigned long)flash_time);
         } else if (!clock_ok) {
             ESP_LOGW(APP_TAG, "RTC time invalid/unreadable — system clock not set; "
                               "set the RTC and it will auto-sync (no reboot needed)");
@@ -660,20 +707,27 @@ static esp_err_t app_init_i2c_and_sensors(void)
      * the first hourly RTC sync. */
     bool adopted_hwm = false;
     time_t hwm_floor = 0;
-    esp_err_t trust_err = clock_trust_boot_guard(rtc_trust_mismatch,
+    esp_err_t trust_err = clock_trust_boot_guard(rtc_trust_mismatch || boot_clock_guessed,
                                                  &adopted_hwm, &hwm_floor);
     if (trust_err != ESP_OK) {
         ESP_LOGW(APP_TAG, "clock high-water guard unavailable: %s",
                  esp_err_to_name(trust_err));
-    } else if (adopted_hwm && pcf2131tfy_rtc_is_ready()) {
-        esp_err_t floor_err = pcf2131tfy_rtc_set_epoch(hwm_floor);
-        if (floor_err != ESP_OK) {
-            /* System clock remains at the safe floor. Suppress RTC readback
-             * until reboot/SNTP rather than re-introducing the stale calendar. */
+    } else if (adopted_hwm) {
+        rtc_fallback_epoch = hwm_floor;
+    }
+    if (rtc_fallback_epoch != 0 && pcf2131tfy_rtc_is_ready()) {
+        esp_err_t fb_err = clock_trust_unverified_is_durable()
+                               ? pcf2131tfy_rtc_set_epoch(rtc_fallback_epoch)
+                               : ESP_ERR_INVALID_STATE;
+        if (fb_err != ESP_OK) {
+            /* The system clock keeps the fallback. Suppress RTC readback until
+             * reboot or SNTP rather than re-introducing the stale calendar. */
             start_rtc_periodic_sync = false;
-            ESP_LOGE(APP_TAG, "high-water adopted but RTC floor write failed (%s); "
-                                  "periodic RTC sync disabled",
-                     esp_err_to_name(floor_err));
+            ESP_LOGE(APP_TAG, "fallback %lld not written to the RTC (%s); "
+                              "periodic RTC sync disabled",
+                     (long long)rtc_fallback_epoch,
+                     fb_err == ESP_ERR_INVALID_STATE ? "unverified latch not durable"
+                                                     : esp_err_to_name(fb_err));
         }
     }
 
@@ -681,6 +735,9 @@ static esp_err_t app_init_i2c_and_sensors(void)
         /* Re-sync periodically: corrects drift over long uptimes and recovers the
          * clock without a reboot if the RTC is set/validated after boot. */
         pcf2131tfy_rtc_start_periodic_sync(APP_RTC_SYNC_INTERVAL_S);
+    } else if (pcf2131tfy_rtc_is_ready()) {
+        /* Readback stays off, but a verified SNTP or operator write starts it. */
+        (void)pcf2131tfy_rtc_set_periodic_sync_period(APP_RTC_SYNC_INTERVAL_S);
     }
 
     /* Install the DST rule for the configured IANA timezone so the RTC-based
@@ -1070,10 +1127,22 @@ static void app_start_cli(void)
 /* ── Wi-Fi → MQTT lifecycle handlers ─────────────────────────────── */
 
 static bool s_sntp_started;
+/* SNTP waits for the RTC/clock_trust bootstrap: an early sync would race the
+ * boot guard's latch read and be relabelled rtc. Both under s_boot_mux. */
+static bool s_clock_bootstrapped;
+static bool s_sntp_pending;
+
+static bool s_sntp_starting;
 
 static void app_start_sntp_once(void)
 {
-    if (s_sntp_started) return;
+    /* GOT_IP (event loop) and the post-bootstrap hand-off (app_main) can both
+     * call this; esp_netif_sntp_init is not reentrant. One caller claims it. */
+    taskENTER_CRITICAL(&s_boot_mux);
+    const bool claimed = !s_sntp_started && !s_sntp_starting;
+    if (claimed) s_sntp_starting = true;
+    taskEXIT_CRITICAL(&s_boot_mux);
+    if (!claimed) return;
 
     /* Initialize only after GOT_IP: starting earlier just creates DNS/UDP churn
      * against a link that cannot answer. One pool server is enough; lwIP keeps
@@ -1083,13 +1152,15 @@ static void app_start_sntp_once(void)
     config.wait_for_sync = false;
     config.smooth_sync = false;
     esp_err_t err = esp_netif_sntp_init(&config);
+    taskENTER_CRITICAL(&s_boot_mux);
+    s_sntp_starting = false;
+    /* INVALID_STATE: another owner initialized esp_netif_sntp first. Treat it
+     * as running; repeated GOT_IP events must never restart/reset service. */
+    s_sntp_started = (err == ESP_OK || err == ESP_ERR_INVALID_STATE);
+    taskEXIT_CRITICAL(&s_boot_mux);
     if (err == ESP_OK) {
-        s_sntp_started = true;
         ESP_LOGI(APP_TAG, "SNTP started (pool.ntp.org, immediate mode)");
     } else if (err == ESP_ERR_INVALID_STATE) {
-        /* Another composition owner initialized esp_netif_sntp first. Treat it
-         * as running; repeated GOT_IP events must never restart/reset service. */
-        s_sntp_started = true;
         ESP_LOGW(APP_TAG, "SNTP already initialized");
     } else {
         ESP_LOGW(APP_TAG, "SNTP start failed: %s; retrying on next GOT_IP",
@@ -1107,7 +1178,11 @@ static void on_got_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGW(APP_TAG, "IP on a superseded Wi-Fi link - not starting SNTP/MQTT");
         return;
     }
-    app_start_sntp_once();
+    taskENTER_CRITICAL(&s_boot_mux);
+    bool clock_ready = s_clock_bootstrapped;
+    if (!clock_ready) s_sntp_pending = true;
+    taskEXIT_CRITICAL(&s_boot_mux);
+    if (clock_ready) app_start_sntp_once();
     taskENTER_CRITICAL(&s_boot_mux);
     bool defer = !s_boot_complete;
     if (defer) {
@@ -1131,6 +1206,7 @@ static void on_wifi_disconnect(void *arg, esp_event_base_t base, int32_t id, voi
      * GOT_IP re-parks (or starts) it as appropriate. */
     taskENTER_CRITICAL(&s_boot_mux);
     s_mqtt_deferred = false;
+    s_sntp_pending = false;
     taskEXIT_CRITICAL(&s_boot_mux);
     /* Only log + tear down if MQTT was actually running. Wi-Fi reconnect
      * attempts before we ever got an IP also fire this event, and there's
@@ -1524,6 +1600,16 @@ void app_main(void)
     /* The MP2731 is reconciled (or absent / the bus failed: nothing to
      * reconcile): a quarantine, if any, now holds its own admission. */
     app_charger_boot_hold_end();
+    taskENTER_CRITICAL(&s_boot_mux);
+    s_clock_bootstrapped = true;
+    bool sntp_pending = s_sntp_pending;
+    s_sntp_pending = false;
+    taskEXIT_CRITICAL(&s_boot_mux);
+    /* A pending start serves only a link still current and addressed (a
+     * disconnect clears it); otherwise the next GOT_IP starts SNTP. */
+    if (sntp_pending && wifi_manager_link_is_current() && wifi_manager_is_connected()) {
+        app_start_sntp_once();
+    }
     /* ── Brownout protection (power_protect.h) ──────────────────────────
      * Here, on BOTH sides of the I2C check: NVS and diag are up, the RTC and
      * clock_trust have just decided how far the clock can be trusted (the
@@ -1656,7 +1742,8 @@ void app_main(void)
     device_commands_config_t cmd_cfg = {
         .read_env               = bme280_get_sensor_read_fn(),
         .read_clock             = pcf2131tfy_rtc_get_clock_read_fn(),
-        .set_clock              = pcf2131tfy_rtc_set_epoch,
+        .set_clock              = app_operator_set_clock,
+        .read_rtc_power         = app_read_rtc_power,
         .read_power             = mp2731_is_ready() ? mp2731_get_power_read_fn() : NULL,
         .render_charger_diagnostics = mp2731_is_ready() ? mp2731_render_diagnostics : NULL,
         .ack_charger_diagnostics = mp2731_ack_diagnostics,
@@ -1794,7 +1881,7 @@ void app_main(void)
     {
         static const ambyte_blinker_config_t blink_cfg = {
             .sd_mounted        = sdcard_is_mounted,
-            .wifi_connected    = wifi_manager_is_connected,
+            .delivery_confirmed = device_commands_delivery_confirmed,
             .provisioned       = app_wifi_provisioned,
             .script_running    = sched_runner_is_running,
             .on_external_power = device_commands_publish_power_ok,

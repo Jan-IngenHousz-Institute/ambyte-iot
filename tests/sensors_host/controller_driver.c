@@ -2,6 +2,11 @@
 #ifndef COMMANDS_SOURCE
 #define COMMANDS_SOURCE "../../components/device_commands/device_commands.c"
 #endif
+#ifdef A3_REFERENCE
+/* The A3 controller predates clock_trust_note_operator_set. */
+void clock_trust_note_rtc(void);
+void clock_trust_note_rtc(void) {}
+#endif
 #include COMMANDS_SOURCE
 #include "ambit_trace.h"
 #include "ambit_announcement_nvs.h"

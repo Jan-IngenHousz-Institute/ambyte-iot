@@ -98,7 +98,15 @@ static int64_t project_local(const sched_due_t *d, int64_t target_local,
                              int64_t ref_mono_us)
 {
     if (target_local < 0) return SCHED_DUE_NONE_US;
-    return ref_mono_us + (target_local - local_at_mono(d, ref_mono_us)) * US_PER_S;
+    /* Project from the start of ref's anchored wall second, never from ref
+     * itself. ref is usually a late fire time, and carrying its sub-second part
+     * made every wall-cron due creep by one wake latency per run until it
+     * wrapped (field 2026-12: MPF beside an every-minute job ran at +3 s or
+     * +50 s depending on each job's creep). On the grid, jobs due in the same
+     * second share one instant and run in file order. */
+    int64_t second_start = d->anchor_mono_us +
+                           floor_us_to_s(ref_mono_us - d->anchor_mono_us) * US_PER_S;
+    return second_start + (target_local - local_at_mono(d, ref_mono_us)) * US_PER_S;
 }
 
 static void set_wall_due(const sched_due_t *d, sched_due_job_t *job, int idx,

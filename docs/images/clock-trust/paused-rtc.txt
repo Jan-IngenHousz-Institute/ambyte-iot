@@ -1,0 +1,35 @@
+A paused RTC stays paused at boot until a verified write restarts it
+Real USB console - 2026-12-11 - bench Ambyte (dev fleet, laptop USB, LiPo fitted)
+Test build of 69863a0 with a bench-only "rtc pause" command that sets STOP.
+P1: pause, the calendar freezes. P2: restart, fallback, SNTP write-back. P3: restart.
+Selected lines, prefixed with their line number in each capture file.
+
+--- P1.log
+   3  >>> rtc
+   5  RTC: 2026-12-11 13:03:25 (1796994205)
+  11  >>> rtc pause
+  13  BENCH rtc pause: ESP_OK ctrl1=0x20 stop=1
+  17  >>> rtc
+  19  RTC: 2026-12-11 13:03:29 (1796994209)
+  26  >>> rtc
+  28  RTC: 2026-12-11 13:03:29 (1796994209)
+
+--- P2.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 155  W (6129) pcf2131tfy_rtc_api: RTC was paused at boot (STOP set); calendar treated as invalid until set
+ 157  W (6129) APP_MAIN: RTC invalid — system clock set from flash time 1792579333 (accurate to the build->boot delay)
+ 160  E (6139) clock_trust: CLOCK ROLLBACK: boot clock 1792579333 < high-water 1796994147; adopted durable floor (clock_suspect=true)
+ 212  I (12089) APP_MAIN: SNTP synchronized epoch 1796994237; write-back attempted
+ 281  >>> status
+ 290   - Clock: source sntp, suspect yes
+ 301  >>> rtc
+ 303  RTC: 2026-12-11 13:04:42 (1796994282)
+ 304  RTC ctrl3=0x00 pwrmng=0 switchover=standard bf=0 blf=0
+
+--- P3.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 210  I (11049) APP_MAIN: SNTP synchronized epoch 1796994305; write-back attempted
+ 275  >>> status
+ 284   - Clock: source sntp, suspect no
+ 295  >>> rtc
+ 297  RTC: 2026-12-11 13:05:46 (1796994346)

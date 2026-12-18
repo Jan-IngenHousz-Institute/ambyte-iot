@@ -75,8 +75,33 @@ PCF2131_base::~PCF2131_base()
 
 void PCF2131_base::begin(void)
 {
+    /* STOP set at boot: a reset landed between set()'s STOP and its restart,
+     * with the chip still powered. The calendar holds a time that did not
+     * advance, and OSF may be clear (the burst writes it clear). It is left
+     * paused: a restart here would erase the only evidence before the boot
+     * guard can latch it. The next set() tries to restart it. */
+    clear_error();
+    const uint8_t c1 = _reg_r(Control_1);
+    if (last_error() != ESP_OK) {
+        return;
+    }
+    _boot_stopped = (c1 & 0x20U) != 0U;
+    const uint8_t c3 = _reg_r(Control_3);
+    _boot_ctrl3_valid = last_error() == ESP_OK;
+    _boot_ctrl3 = _boot_ctrl3_valid ? c3 : 0U;
     clear_error();
     (void)int_clear();
+    if (last_error() != ESP_OK) {
+        return;
+    }
+    /* Control_3 PWRMNG[7:5] resets to 0b111: battery switch-over DISABLED, so
+     * the backup supercap is never connected and the calendar dies with VDD.
+     * Measured on the bench 2026-12-10 (ctrl3=0xe0); field AIKO D3 units lost
+     * their clocks after ~1 h off despite a fully charged supercap. 0b000 =
+     * standard switch-over with battery-low detection (BLF readable on VDD).
+     * The register itself only survives while VDD or the supercap holds, so
+     * every boot writes it. */
+    _bit_op8(Control_3, static_cast<uint8_t>(~0xE0U), 0x00U);
 }
 
 bool PCF2131_base::oscillator_stop(void)
@@ -84,6 +109,28 @@ bool PCF2131_base::oscillator_stop(void)
     clear_error();
     const uint8_t seconds = _reg_r(Seconds);
     return (last_error() == ESP_OK) ? ((seconds & 0x80U) != 0U) : false;
+}
+
+uint8_t PCF2131_base::control3(void)
+{
+    clear_error();
+    return _reg_r(Control_3);
+}
+
+bool PCF2131_base::stopped_at_boot(void) const
+{
+    return _boot_stopped;
+}
+
+bool PCF2131_base::calendar_to_epoch(const struct tm *value, time_t *out)
+{
+    return tm_to_utc_epoch(value, out);
+}
+
+bool PCF2131_base::boot_control3(uint8_t *out) const
+{
+    if (_boot_ctrl3_valid && out != nullptr) *out = _boot_ctrl3;
+    return _boot_ctrl3_valid;
 }
 
 time_t PCF2131_base::rtc_time(void)
@@ -153,7 +200,16 @@ void PCF2131_base::set(struct tm *now_tmp)
     _bit_op8(Control_1, static_cast<uint8_t>(~0x28U), 0x20U);
     _bit_op8(SR_Reset, static_cast<uint8_t>(~0x80U), 0x80U);
     _reg_w(_100th_Seconds, bf, sizeof(bf));
+    /* Always try to clear STOP: _bit_op8 skips its write while an earlier
+     * error is pending, which would leave the calendar frozen. The first
+     * error is still the one reported. */
+    const esp_err_t write_err = last_error();
+    clear_error();
     _bit_op8(Control_1, static_cast<uint8_t>(~0x20U), 0x00U);
+    if (write_err != ESP_OK) {
+        clear_error();
+        set_error(write_err);
+    }
 }
 
 void PCF2131_base::alarm(alarm_setting digit, int val)

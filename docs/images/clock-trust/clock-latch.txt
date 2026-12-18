@@ -1,0 +1,23 @@
+A fallback clock stays suspect across a restart until verified
+Real USB console - 2026-12-11 - bench Ambyte (dev fleet, laptop USB, LiPo fitted)
+Test build of 69863a0 with an unreachable NTP server (no SNTP sync).
+L1: operator sets the RTC ~20 h behind the high-water mark. L2, L3: restarts.
+Selected lines, prefixed with their line number in each capture file.
+
+--- L1.log
+   3  >>> rtc set 1796921976
+   5  RTC set; RTC: 2026-12-10 16:59:36 (1796921976)
+  11  >>> status
+  20   - Clock: source rtc, suspect no
+
+--- L2.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 159  E (6189) clock_trust: CLOCK ROLLBACK: boot clock 1796921990 < high-water 1796993930; adopted durable floor (clock_suspect=true)
+ 279  >>> status
+ 288   - Clock: source hwm, suspect yes
+
+--- L3.log
+  69  I (808) app_init: App version:      flash-gui-v0.2.32-dirty
+ 157  W (6129) clock_trust: clock not verified since an earlier fallback; suspect until SNTP or an operator set
+ 275  >>> status
+ 284   - Clock: source rtc, suspect yes
