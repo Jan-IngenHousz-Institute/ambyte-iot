@@ -1,4 +1,4 @@
-"""Host-side checks for the pure parts of the sched_runner component.
+"""Host-side checks for the schedule runner and its startup decision.
 
 Compiles tests/sched_runner_host.c against sched_spec + the extracted
 db/store-event JSON writer (components/sched_runner/sched_runner_json.c) and
@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -62,6 +63,44 @@ class SchedRunnerHostTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("FAIL", result.stdout)
         self.assertRegex(result.stdout, r"SCHED_RUNNER_HOST_OK \d+ checks")
+
+    def test_installed_schedule_survives_stricter_install_rules(self) -> None:
+        tmp = Path(self.tmp.name)
+        binary = tmp / "runner_start"
+        fixture = tmp / "schedule.yaml"
+        fixture.write_text("""schema: jii.ambyte-schedule/v1-draft
+protocols:
+  P:
+    - pulses: 1500
+      freq: 100
+      actinic: 0
+      subsampling: 1
+jobs:
+  unlit:
+    schedule: boot
+    steps:
+      - uses: ambit/trace
+        with:
+          protocol: P
+""")
+        (tmp / "default_yaml_embed.h").write_text(
+            'static const char default_yaml_start[] = "";\n'
+            'static const unsigned default_yaml_size = 0;\n'
+        )
+        includes = [ROOT / "tests/identity_host/include", tmp, *INCLUDES]
+        includes.extend((ROOT / "components").glob("*/include"))
+        subprocess.run([
+            os.environ.get("CC", shutil.which("clang") or "cc"),
+            "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O1",
+            "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+            "-ffunction-sections", "-fdata-sections",
+            "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
+            *(f"-I{inc}" for inc in includes),
+            str(ROOT / "tests/sched_runner_start_host.c"),
+            *(str(src) for src in COMPONENT_SRCS), "-lm", "-o", str(binary),
+        ], check=True, cwd=ROOT)
+        subprocess.run([str(binary), str(fixture)], check=True, cwd=ROOT)
 
 
 if __name__ == "__main__":

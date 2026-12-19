@@ -755,7 +755,11 @@ esp_err_t sched_runner_start(void)
         sha256_hex((const uint8_t *)default_yaml_start, default_yaml_size, src.sha256);
     } else {
         char cerr[128];
-        if (sched_compile_text(buf, len, &s_prog, cerr, sizeof(cerr)) == ESP_OK) {
+        if (sched_compile_text_opts(buf, len, &s_prog, cerr, sizeof(cerr),
+                                    SCHED_COMPILE_WARN) == ESP_OK) {
+            if (cerr[0] != '\0') {
+                ESP_LOGW(TAG, "running installed %s despite new install rule: %s", SCHED_PATH, cerr);
+            }
             src.kind = SCHED_SOURCE_INSTALLED;
             src.reason[0] = '\0';
             sha256_hex((const uint8_t *)buf, len, src.sha256);
@@ -1139,7 +1143,7 @@ esp_err_t sched_runner_validate_file(const char *path, char *err, size_t err_cap
         snprintf(err, err_cap, "out of memory");
         return ESP_ERR_NO_MEM;
     }
-    r = sched_compile_text(buf, len, tmp, err, err_cap);
+    r = sched_compile_text_opts(buf, len, tmp, err, err_cap, SCHED_COMPILE_INSTALL);
     free(tmp);
     free(buf);
     return r;

@@ -15,7 +15,8 @@
 #define TAG "test"
 /* Consume arguments, as real logging does, without test noise. */
 #define ESP_LOGI(tag, ...) do { if (0) printf(__VA_ARGS__); } while (0)
-#define ESP_LOGW(tag, ...) ESP_LOGI(tag, __VA_ARGS__)
+static char last_warning[256];
+#define ESP_LOGW(tag, ...) ((void)snprintf(last_warning, sizeof last_warning, __VA_ARGS__))
 
 static bool s_inited = true, stopped, present = true, stop_on_trigger, lost_ack;
 static bool led, autonomous, held[4];
@@ -25,7 +26,7 @@ static int64_t clock_us = 1000000;
 static uint8_t last_cmd[8], poll_state = AMBIT_ASYNC_DONE, present_mask = 1;
 static int failed_channel = -1;
 static unsigned inspection_reads;
-static bool poll_failure;
+static bool poll_failure, store_failure;
 static int64_t now_us(void) { return clock_us; }
 static int64_t esp_timer_get_time(void) { return clock_us; }
 static bool sched_runner_should_stop(void) { return stopped; }
@@ -100,13 +101,15 @@ cmd_result_t ambit_trace_fetch(uint8_t ch, ambit_trace_pending_t *pending,
 {
     (void)ch; (void)pending; (void)store; (void)timeout;
     fetches++; autonomous = false; memset(out, 0, sizeof(*out));
+    out->points = 1;
+    out->measure_id = store_failure ? -1 : 42;
     sensor_inventory_complete(ch);
     return (cmd_result_t){.status = ESP_OK};
 }
 
 #include "production.inc"
 
-static void trace(bool persist)
+static esp_err_t trace(bool persist)
 {
     static sched_program_t prog;
     const char *yaml =
@@ -119,7 +122,7 @@ static void trace(bool persist)
     if (err != ESP_OK) { fprintf(stderr, "%s\n", error); assert(err == ESP_OK); }
     prog.protocols[0].persist = persist;
     sched_runner_act_ctx_t ctx = {.job_name = "test"};
-    (void)act_ambit_trace(&ctx, &prog.jobs[0].steps[0], &prog);
+    return act_ambit_trace(&ctx, &prog.jobs[0].steps[0], &prog);
 }
 
 static void cache_lock(void) {}
@@ -173,6 +176,17 @@ int main(void)
     sched_runner_cleanup_lights();
     assert(resets == before + 1 && !led);
     for (int i = 0; i < 4; i++) assert(!held[i]);
+
+    /* A completed fetch that failed to store must still let the next
+     * step switch the light off. Preserve the warning even on success. */
+    stopped = false;
+    store_failure = true;
+    last_warning[0] = '\0';
+    assert(trace(true) == ESP_OK && led);
+    assert(strstr(last_warning, "ch0: 1 points measured but not stored"));
+    store_failure = false;
+    sched_runner_cleanup_lights();
+    assert(!led);
 
     /* Fresh nonpersistent generation or absent channels need no bank reset. */
     stopped = false; stop_on_trigger = true;

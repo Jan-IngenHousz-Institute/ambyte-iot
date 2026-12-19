@@ -2079,7 +2079,7 @@ static int cli_cmd_schedule(int argc, char **argv)
         return 0;
     }
     if (strcmp(argv[1], "validate") == 0) {
-        /* Compile-check the staged file exactly as a reload would see it;
+        /* Check the staged file against the install rules;
          * the running program is untouched. */
         char err[160];
         esp_err_t r = sched_runner_validate_file(SCRIPT_UPDATE_STAGING_PATH,

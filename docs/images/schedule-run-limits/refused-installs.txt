@@ -1,0 +1,26 @@
+--- pass2-fixed.log
+ 568  schedule.yaml.new: 225:5: protocol 'LONG' can need 86548 B per trace; the limit is 63000 B incl. NUL. Try fewer pulses or subsampling 0 or 2
+ 571  ambyte>  schedule commit efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895 pass2-same-probe 0.0.1-draft 2f97061-dirty
+ 576  E (240030) script_upd: schedule compile failed: 225:5: protocol 'LONG' can need 86548 B per trace; the limit is 63000 B incl. NUL. Try fewer pulses or subsampling 0 or 2, schedule.yaml untouched
+ 585  schedule: RUNNING  source=INSTALLED
+ 586    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+ 800  schedule.yaml.new: 41:7: protocol 'SS' segment 1: freq 4000 Hz; paced AMBIT samples at most 2000 Hz
+ 803  ambyte>  schedule commit 92501140671ef27a358135e4dcf6501950d9f403571d8e82dfe2c362d7bb4b5a pass2-rate 0.0.1-draft 2f97061-dirty
+ 808  E (264910) script_upd: schedule compile failed: 41:7: protocol 'SS' segment 1: freq 4000 Hz; paced AMBIT samples at most 2000 Hz, schedule.yaml untouched
+ 817  schedule: RUNNING  source=INSTALLED
+ 818    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+1021  schedule.yaml.new: 41:5: protocol 'SS' has 2000 pulses; one AMBIT run stores at most 1999
+1024  ambyte>  schedule commit 63b45c99843c0b59c0d6e52a9fe1926cbb7a01d0e1636685637834790a61a991 pass2-pulses 0.0.1-draft 2f97061-dirty
+1029  E (289250) script_upd: schedule compile failed: 41:5: protocol 'SS' has 2000 pulses; one AMBIT run stores at most 1999, schedule.yaml untouched
+1049  schedule: RUNNING  source=INSTALLED
+1050    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+1253  schedule.yaml.new: 41:5: protocol 'SS' can need 80397 B per trace; the limit is 63000 B incl. NUL. Try fewer pulses or subsampling 0 or 2
+1256  ambyte>  schedule commit 8cfc4c0fe2b85da3d1620cd2fe8e6a9cfa9f44de6f4f19281421cd03c4d8f0ea pass2-size 0.0.1-draft 2f97061-dirty
+1261  E (313700) script_upd: schedule compile failed: 41:5: protocol 'SS' can need 80397 B per trace; the limit is 63000 B incl. NUL. Try fewer pulses or subsampling 0 or 2, schedule.yaml untouched
+1273  schedule: RUNNING  source=INSTALLED
+1274    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+1492  schedule.yaml.new: 66:7: protocol 'W250' segment 1: type: 0 stores the trace in the v2 fallback shape
+1495  ambyte>  schedule commit 459f8a74fe49addd19c228c46631cae967753c26e2d648b55f38b2c1f7fbd089 pass2-type 0.0.1-draft 2f97061-dirty
+1500  E (338040) script_upd: schedule compile failed: 66:7: protocol 'W250' segment 1: type: 0 stores the trace in the v2 fallback shape, schedule.yaml untouched
+1509  schedule: RUNNING  source=INSTALLED
+1510    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895

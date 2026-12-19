@@ -192,10 +192,9 @@ sequenceDiagram
     Note over D: at 12:20:00 both are due in the same poll again
 ```
 
-Cron is an orchestration clock, not a real-time sample loop. Rates above 1 Hz
-belong inside the invoked action or protocol—for example a protocol segment's
-`freq: 10000`—where the implementation can use the appropriate hardware timer
-or DMA peripheral without dispatching thousands of YAML jobs per second.
+Cron schedules jobs at whole-second resolution. For higher sampling rates,
+set the frequency inside a protocol segment, for example `freq: 1000`.
+New installs accept up to 2000 Hz. See [Run limits](#run-limits).
 
 Every job may be dispatched manually regardless of its declared triggers.
 Optional `when.window` accepts `day`, `night`, or explicit `from`/`to` edges.
@@ -224,6 +223,110 @@ lists in site-independent schedules.
 Protocols used by `ambit/trace` are declared at top level as named arrays of
 segments. Each segment requires `pulses`, `freq`, and `actinic`; `type`,
 `far_red`, and `subsampling` are optional.
+
+### Run limits
+
+New installs check every declared protocol, including any that no job uses.
+The same limits apply to `schedule validate` and to `sched_host --check`,
+`--simulate` and `--budget`. A refusal identifies the line, column and first
+failed rule. The current schedule stays in place.
+
+| Rule | Limit | Why |
+| --- | --- | --- |
+| Segment type | 1 or 2 | The AMBIT skips type 0, but the v3 writer rejects the whole segment list and routes the trace to the v2 fallback. |
+| Segment frequency | At most 2000 Hz | The paced engine (AMBIT firmware 1.4.0 and later) rejects faster lines. The same install limit covers devices with older free-run sensors. |
+| Pulses per protocol | At most 1999 | The main series must fit in the AMBIT sample buffer. |
+| Estimated upper bound for `ambit.trace/3` | Below 63,000 B | The 63,000 B buffer also holds the terminating NUL. |
+
+On boot, start or reload, the runner uses the original compiler rules for
+`/littlefs/schedule.yaml`. If only a new install limit fails, it logs one
+warning with the first violation and runs the installed program. Its source
+remains `INSTALLED`. This preserves existing experiments across firmware
+updates. An unreadable file or a failure under the original compiler rules
+still selects the embedded fallback.
+
+```mermaid
+flowchart TD
+    A["Staged schedule"] --> B{"Compiles and passes install limits?"}
+    B -- no --> C["Refuse install and keep current schedule"]
+    B -- yes --> D["Swap validated file into place"]
+    D --> E["Runner start or reload"]
+    F["Boot after firmware update"] --> E
+    E --> G{"Installed file compiles under original rules?"}
+    G -- "missing or invalid" --> H["Run embedded default"]
+    G -- yes --> I{"Passes install limits?"}
+    I -- no --> J["Warn once about first violation"]
+    J --> K["Run installed file"]
+    I -- yes --> K
+```
+
+The size estimate assumes the scheduled trace uses only arrays 0 through 9,
+with recorded sample times or free-run times calculated with `tick_factor`
+at most 1. It allows up to 1.25 times the nominal run time plus 5 s. Nominal
+run time for sizing includes 500 ms of setup and 100 ms per segment in
+addition to the pulse train. The estimate allows five digits per count and
+one temperature reading at startup, then at most one every 2 s, up to 512.
+A far-red segment can slow the entire run. If any segment uses far-red, the
+estimate allows four integer digits for every time in seconds (the full
+uint32 microsecond range) and all 512 temperatures.
+
+A trace can fit on a particular sensor even when its estimate exceeds the
+limit. For example, a free-run sensor can use a start time and a regular
+interval instead of a timestamp per point. To reduce the estimate, use
+fewer pulses or change `subsampling` from `1` to `0` (omit optional series)
+or `2` (one average per complete group of eight pulses in a segment).
+
+The existing v2 fallback still applies when a response cannot be encoded
+as v3, including outside these assumptions. Storage can still fail. If the
+runner fetches a trace but cannot store it, it logs a warning with the
+channel and point count. The fetch still counts as complete so later steps,
+including a step that turns off persistent light, can run.
+
+`sched_host --budget` prints the protocol estimates and sums the commanded
+light over the steps of each job.
+
+```sh
+sched_host --budget schedule/default.yaml
+sched_host --budget schedule/default.yaml \
+  --date 2026-06-21 --tz-offset-s 7200 --lat 52.173 --lon 5.819
+```
+
+```text
+# limits per run: 2000 Hz, 1999 pulses, 63000 B payload buffer including NUL
+protocol             segs pulses max_hz   pulse_s  led_on_s  max_led payload_B   cap
+SS                      1     45      1    45.000     0.000        -      5370    8%
+MPF                     6    180    100     9.000     1.000  raw 250     12563   19%
+# commanded light summed over job steps, excluding light persisted between runs
+# an AMBIT outside a step's channels receives less; pulse_s is nominal even for far-red
+job                  traces   pulses   pulse_s  led_on_s |  fires     pulses    pulse_s   led_on_s  (1 day)
+steady_state              1       45    45.000     0.000 |   1439      64755    64755.0        0.0
+saturating_flash          1      180     9.000     1.000 |    102      18360      918.0      102.0
+dark_edge                 1      180     9.000     1.000 |      2        360       18.0        2.0
+total                                                    |             83475    65691.0      104.0
+```
+
+`pulses` counts measuring pulses. `pulse_s` is the sum of pulses divided by
+frequency for each segment. It stays nominal even when far-red pacing
+stretches the run. `max_led` shows the strongest authored raw DAC code or PAR
+level (µmol m⁻² s⁻¹), or both when a protocol mixes them.
+
+For trace segments, `led_on_s` counts nominal time at raw DAC codes 4 to 255
+or positive PAR levels 1 to 9999. The AMBIT turns raw codes 1 to 3 off in a
+trace. The job total adds the requested duration of each nonzero
+`ambit/actinic` step before the device rounds to 100 ms units. Each step
+counts once. An AMBIT excluded by a step's `channels` list receives less.
+Light persisted between runs is excluded. With `--date`, the right-hand
+columns multiply each job's totals by its simulated firings.
+
+### Measuring pulses are weakly actinic at high rates
+
+The measuring LED lights the leaf for a few microseconds per pulse, so its mean
+intensity grows with `freq`. On a bench leaf in room light (AMBIT fw 1.5.0,
+2026-12-19) fluorescence rose about 1 % during 0.2 s at 100 Hz, 3 % at 250 Hz
+and 11 % at 2000 Hz, with the reference channel flat. A fast segment is
+therefore a light treatment as well as a measurement. Recorded sample times
+make the onset visible to 0.5 ms, and a segment boundary adds a gap of about
+10 ms in which no pulse is fired.
 
 Protocols may set `persist: true` to keep the actinic LED state between runs.
 After attempting any persistent trace, stopping this firmware's runner resets

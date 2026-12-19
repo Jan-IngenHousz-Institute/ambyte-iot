@@ -1,0 +1,63 @@
+{
+  "capture_date": "2026-12-19",
+  "commit": "2f97061090c646a3beac0aabd16dc16893123087",
+  "bench_mac": "28:37:2F:FF:E7:04",
+  "firmware": "Clean origin/main, then uncommitted feat/wasp-protocols on the same base. Both signed locally for the bench.",
+  "builds": {
+    "main": {
+      "app_version": "2f97061",
+      "elf_sha256_prefix": "c6a35d1f6",
+      "signed_image_sha256": "81668a6c73c78c54afe4bb37a11dd58aebe9b933a9d8ced1a8e7817f34ce8126",
+      "bench_signed": true,
+      "uncommitted_changes": false,
+      "capture": "pass2-stock.log",
+      "capture_sha256": "1f72a7909705bf12bcaf159ab556c9acce33ce82d4228d552bd221498f19125a"
+    },
+    "fixed": {
+      "app_version": "2f97061-dirty",
+      "elf_sha256_prefix": "6d026fa82",
+      "signed_image_sha256": "e7ebd9eceac717ecac1315b5fb711be742335aa31de3c5a82982f3b2911afa80",
+      "bench_signed": true,
+      "uncommitted_changes": true,
+      "capture": "pass2-fixed.log",
+      "capture_sha256": "8bf45c7c344bfc146ab229aa009d18d424c7c5f36b6dea4f0447848951d16da5"
+    }
+  },
+  "fixed_component_file_sha256": {
+    "components/CLI/CLI.c": "129a11592f5de11fcf551d771f1472ee5efb46e1ffb90df55969d822938a5f47",
+    "components/sched_runner/sched_runner.c": "776ec304ce623936630d5b028b37934ea94236732f5f73d45162c929f5abd953",
+    "components/sched_runner/sched_runner_actions.c": "a12c48b268d90e8a9c748a7430329ff7da6dc5d7cd099225f9e9ee3594628d08",
+    "components/sched_spec/CMakeLists.txt": "cfed3d26ad7a99dec836f867173d00eaf452adae4b7fec95e07f8771dce8f9f9",
+    "components/sched_spec/include/sched_spec.h": "93598ef7e571ef6cf6e5df5ea79ddd859bbbe9b6669e9888fa609db1fce414ca",
+    "components/sched_spec/sched_compile.c": "8dfc6ecd76c352ed09cefd095045667b1098dfa270702af799f35cf14d57e4eb",
+    "components/script_update/script_update.c": "f6c3f4fa2b374ba41308491bdbdf9acc1743fdbe50b0b7f5933e2dd1a7c13d2b",
+    "components/sched_spec/sched_budget.c": "e67c90457d7caf1e914526fda7e9cba33aff11ce44af81b7ffb059232633f6de"
+  },
+  "final_image_sha256": "e7ebd9eceac717ecac1315b5fb711be742335aa31de3c5a82982f3b2911afa80",
+  "signing_key_id": "fw-rsa3072:a1f100e2a0e12ba5146479efab126d707c0301381f428be6132acd4690d71e01",
+  "upgrade_probe_sha256": "efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895",
+  "wasp_500_schedule_sha256": "67a09d7f5480a13a785f34213c973c981b01ca8c34b559070c5dec1014e79715",
+  "final_schedule_sha256": "fcb599ad74b2d3171141cb153b70c9ca51ca1a9e632b3e7ff85ae1294f8e1039",
+  "final_schedule_version": "0.1.0-draft",
+  "upgrade_boot": "Full USB-open reset after the port reappeared. The interval immediately after the flash reset was not captured.",
+  "refused_installs": [
+    "same LONG probe",
+    "4000 Hz",
+    "2000 pulses",
+    "1500 pulses at 1000 Hz with subsampling 1",
+    "mixed protocol containing type 0"
+  ],
+  "wasp_500_measure_ids": {
+    "0": 326838,
+    "2": 326839
+  },
+  "excerpts_sha256": {
+    "refused-installs.txt": "47961eb7465402553f1cfb0bf4244790311c85a8852aed030858223cf3cb1673",
+    "upgrade-boot.txt": "6fe502ade8db122188f4f96db4bf51e3770d59b38162e522ecd9b89efe2c892b",
+    "wasp-500.txt": "391ddc5ae695e09b55bf4f0cebec48820ac4fffa3b7a8d5506dda2f715da0fd3"
+  },
+  "png_renderer_found": false,
+  "nvs_erased": false,
+  "cloud_commands_sent": false,
+  "board_left_on": "Fixed branch with verified wasp-bench v1 installed and running"
+}
