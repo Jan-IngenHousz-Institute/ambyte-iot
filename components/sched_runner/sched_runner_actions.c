@@ -69,6 +69,10 @@
  * carries the guard over the measured run (ambit_trace.h), so there is no
  * extra offset here; the deadline margin still absorbs slow runs. */
 #define TRACE_TRIGGER_TIMEOUT_MS 3000   /* covers wake + ack only */
+/* The install check and the writer share one buffer limit. Only this
+ * adapter sees both headers, keeping sched_spec independent of the codec. */
+_Static_assert(SCHED_SPEC_TRACE_PAYLOAD_CAP == AMBIT_RUN_PAYLOAD_CAP,
+               "schedule payload rule must use the trace buffer's cap");
 #define TRACE_FETCH_TIMEOUT_MS  30000   /* must cover the array stream */
 #define TRACE_POLL_TIMEOUT_MS   400     /* a measuring AMBIT fails fast */
 
@@ -321,11 +325,19 @@ static esp_err_t act_ambit_trace(void *vctx, const sched_step_t *step,
                 cmd_result_t fr = ambit_trace_fetch(ch, &s_pend[ch], true,
                                                     TRACE_FETCH_TIMEOUT_MS, &res);
                 if (fr.status == ESP_OK) {
-                    ESP_LOGI(TAG, "%s ch%u: %u points, %.1fC, stored %lld "
-                             "(%llds after trigger, est %llds)",
-                             label, ch, (unsigned)res.points, res.leaf_temp,
-                             (long long)res.measure_id, (long long)(elapsed / 1000),
-                             (long long)(est_ms[ch] / 1000));
+                    if (res.measure_id < 0) {
+                        /* Warn even on partial loss. A completed fetch still
+                         * advances the sequence: a later step may be the one
+                         * that switches off a persisted actinic LED. */
+                        ESP_LOGW(TAG, "%s ch%u: %u points measured but not stored",
+                                 label, ch, (unsigned)res.points);
+                    } else {
+                        ESP_LOGI(TAG, "%s ch%u: %u points, %.1fC, stored %lld "
+                                 "(%llds after trigger, est %llds)",
+                                 label, ch, (unsigned)res.points, res.leaf_temp,
+                                 (long long)res.measure_id, (long long)(elapsed / 1000),
+                                 (long long)(est_ms[ch] / 1000));
+                    }
                     fetched++;
                 } else {
                     (void)act_fail(ctx, "ch%u fetch: %s", ch, fr.message);
@@ -359,8 +371,8 @@ static esp_err_t act_ambit_trace(void *vctx, const sched_step_t *step,
     sensor_inventory_veto_end();
 
     /* Failure accounting: "no AMBIT responded" and "every triggered channel
-     * failed" are job failures; a partial round (one of two channels stored)
-     * is a success with a warning trail. A stop abort is neither (run_job skips
+     * failed" are job failures. One completed fetch counts as success even
+     * when storage failed. A stop abort is neither (run_job skips
      * counting when should_stop is set). */
     if (pending_count + fetched + chan_failed == 0) {
         return act_fail(ctx, "no AMBIT responded");

@@ -401,15 +401,29 @@ const sched_job_t *sched_find_job(const sched_program_t *p, const char *name);
  * the script_status failure detail and CI. */
 esp_err_t sched_compile(const sched_node_t *root, sched_program_t *out,
                         char *err, size_t err_cap);
-/* Parse + compile in one call; frees the arena before returning. */
 /* Optional nonallocating resource observer. The default weak implementation
  * is empty; firmware may override it to sample heap at parser allocation and
  * compile boundaries. It runs on the caller, outside runner state locks, and
  * must not compile, allocate, log or acquire a service/maintenance mutex. */
 void sched_resource_sample(void);
 
+/* Both original entry points keep the boot rules. Applying new admission
+ * rules to a previously installed file could replace an experiment with
+ * the embedded default (including its saturating flashes) after OTA. */
 esp_err_t sched_compile_text(const char *text, size_t len, sched_program_t *out,
                              char *err, size_t err_cap);
+
+typedef enum {
+    SCHED_COMPILE_LEGACY = 0,
+    SCHED_COMPILE_INSTALL,  /* reject the first run-limit violation */
+    SCHED_COMPILE_WARN,     /* keep the legacy result, report the first violation */
+} sched_compile_mode_t;
+
+/* Parse and compile once. In WARN mode, ESP_OK with nonempty err means
+ * the program is usable but a new install would fail at that line:col.
+ * A syntax or legacy semantic error is fatal in every mode. */
+esp_err_t sched_compile_text_opts(const char *text, size_t len, sched_program_t *out,
+                                  char *err, size_t err_cap, sched_compile_mode_t mode);
 
 /* Free-run duration estimate: Σ(pulses/freq·1000 + 300) ms — 300 ms
  * per-segment configuration/light-sleep slack, the established field formula
@@ -421,6 +435,41 @@ esp_err_t sched_compile_text(const char *text, size_t len, sched_program_t *out,
  * deliberately uses pulse time + deadline_margin without this overhead (see
  * sched_compile.c for why). */
 int64_t sched_estimate_ms(const sched_protocol_t *proto);
+
+/* Install limits for a schedule that may run on either AMBIT engine.
+ * Paced firmware (>= 1.4.0) rejects rates above kTrigMaxHz. Free-run
+ * firmware has no such check. Both need the main series to fit in
+ * MAX_DATACLASS_SIZE - 1 samples. The payload buffer includes the NUL.
+ * sched_runner_actions.c checks its size against AMBIT_RUN_PAYLOAD_CAP. */
+#define SCHED_SPEC_AMBIT_MAX_FREQ_HZ  2000
+#define SCHED_SPEC_AMBIT_MAX_POINTS   1999
+#define SCHED_SPEC_TRACE_PAYLOAD_CAP  63000
+
+/* One nominal run. Skip type 0 when inspecting legacy programs.
+ * New installs reject it because the v3 codec cannot represent it. */
+typedef struct {
+    uint32_t points;            /* fluorescence samples = measuring pulses fired */
+    uint32_t ambient_points;    /* samples in each of the two ambient series */
+    uint32_t reflection_points; /* samples in each of the two 730 nm series */
+    uint32_t pulse_ms;          /* Σ pulses·1000/freq, rounded up */
+    uint32_t led_on_ms;         /* nominal lit part of pulse_ms, excluding persistence */
+    uint32_t payload_bound;     /* conditional v3 bound in bytes, excluding NUL */
+    uint16_t active_segments;
+    uint16_t max_freq;          /* fastest active segment, Hz */
+    uint16_t max_raw_code;      /* strongest raw LED code authored (actinic < 0); 0 = none */
+    uint16_t max_par;           /* strongest PAR level authored (actinic > 0), µmol; 0 = none */
+} sched_run_budget_t;
+
+/* An empty or all-skipped protocol yields zeros. The payload bound covers
+ * the scheduled trace shape (arrays 0..9, recorded times or tick_factor
+ * <= 1, temperature at most every 2 s up to 512 samples). Allow 1.25 times
+ * nominal run time (pulse train + 500 ms setup + 100 ms per segment)
+ * plus 5 s. For any far-red line use full uint32 microsecond offsets
+ * and all 512 temperatures instead, since pacing can be slower.
+ * Outside this contract the existing v2 fallback remains available.
+ * A size check alone cannot guarantee successful storage. */
+void sched_protocol_budget(const sched_program_t *prog, const sched_protocol_t *proto,
+                           sched_run_budget_t *out);
 
 /* ── cron ────────────────────────────────────────────────────────────── */
 

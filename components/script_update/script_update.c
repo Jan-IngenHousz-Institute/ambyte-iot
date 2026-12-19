@@ -333,7 +333,7 @@ static bool request_already_active(const script_req_t *r)
 }
 
 /* Compile into heap scratch state so install validation and runner loading use
- * the same parser, action catalog and semantic checks without growing this
+ * the same parser and action catalog without growing this
  * maintenance worker's stack by sizeof(sched_program_t). */
 static const char *schedule_check(const char *text, size_t len, const char *workbook,
                                    char *err, size_t err_cap)
@@ -345,7 +345,8 @@ static const char *schedule_check(const char *text, size_t len, const char *work
         snprintf(err, err_cap, "out of memory for schedule validation");
         return "storage_error";
     }
-    bool ok = sched_compile_text(text, len, scratch, err, err_cap) == ESP_OK;
+    bool ok = sched_compile_text_opts(text, len, scratch, err, err_cap,
+                                      SCHED_COMPILE_INSTALL) == ESP_OK;
     const char *reason = ok ? NULL : "compile_failed";
     if (ok && workbook != NULL) {
         const char *compiled = sched_pool_str(scratch, scratch->workbook_version_id_off);

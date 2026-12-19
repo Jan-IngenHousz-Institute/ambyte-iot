@@ -1454,15 +1454,71 @@ esp_err_t sched_compile(const sched_node_t *root, sched_program_t *out,
     return ESP_OK;
 }
 
-esp_err_t sched_compile_text(const char *text, size_t len, sched_program_t *out,
-                             char *err, size_t err_cap)
+/* Check the already compiled declarations while their YAML locations are
+ * still available. They are in document order, including unused protocols.
+ * Keep this separate from boot validation: the runner needs the complete
+ * original program even when the first protocol would fail a new install. */
+static void check_install_limits(ctx_t *c)
+{
+    for (int i = 0; i < c->prog->protocol_count; i++) {
+        const sched_protocol_t *proto = &c->prog->protocols[i];
+        const char *name = sched_pool_str(c->prog, proto->name_off);
+        const sched_node_t *list = c->protocols_node->u.m.pairs[i].value;
+        if (list->kind == SCHED_NODE_MAP) list = map_get(list, "segments");
+        for (int j = 0; j < proto->segment_count; j++) {
+            const sched_segment_t *seg = &proto->segments[j];
+            if (seg->type == 0) {
+                cerr(c, list->u.q.items[j],
+                     "protocol '%.32s' segment %d: type: 0 stores the trace in the v2 fallback shape",
+                     name, j + 1);
+                return;
+            }
+            if (seg->freq > SCHED_SPEC_AMBIT_MAX_FREQ_HZ) {
+                cerr(c, list->u.q.items[j],
+                     "protocol '%.32s' segment %d: freq %u Hz; paced AMBIT samples at most %d Hz",
+                     name, j + 1, (unsigned)seg->freq, SCHED_SPEC_AMBIT_MAX_FREQ_HZ);
+                return;
+            }
+        }
+        sched_run_budget_t budget;
+        sched_protocol_budget(c->prog, proto, &budget);
+        if (budget.points > SCHED_SPEC_AMBIT_MAX_POINTS) {
+            cerr(c, list, "protocol '%.32s' has %lu pulses; one AMBIT run stores at most %d",
+                 name, (unsigned long)budget.points, SCHED_SPEC_AMBIT_MAX_POINTS);
+            return;
+        }
+        if (budget.payload_bound >= SCHED_SPEC_TRACE_PAYLOAD_CAP) {
+            cerr(c, list,
+                 "protocol '%.32s' can need %lu B per trace; the limit is %d B incl. NUL. "
+                 "Try fewer pulses or subsampling 0 or 2",
+                 name, (unsigned long)budget.payload_bound, SCHED_SPEC_TRACE_PAYLOAD_CAP);
+            return;
+        }
+    }
+}
+
+esp_err_t sched_compile_text_opts(const char *text, size_t len, sched_program_t *out,
+                                  char *err, size_t err_cap, sched_compile_mode_t mode)
 {
     sched_yaml_doc_t *doc = NULL;
     esp_err_t rc = sched_yaml_parse(text, len, &doc, err, err_cap);
     if (rc != ESP_OK) return rc;
     sched_resource_sample();
-    rc = sched_compile(sched_yaml_root(doc), out, err, err_cap);
+    const sched_node_t *root = sched_yaml_root(doc);
+    rc = sched_compile(root, out, err, err_cap);
+    if (rc == ESP_OK && (mode == SCHED_COMPILE_INSTALL || mode == SCHED_COMPILE_WARN)) {
+        ctx_t check = { .prog = out, .protocols_node = map_get(root, "protocols"),
+                        .err = err, .err_cap = err_cap };
+        check_install_limits(&check);
+        if (check.failed && mode == SCHED_COMPILE_INSTALL) rc = ESP_FAIL;
+    }
     sched_resource_sample();
     sched_yaml_free(doc); /* transient arena, freed after compile by design */
     return rc;
+}
+
+esp_err_t sched_compile_text(const char *text, size_t len, sched_program_t *out,
+                             char *err, size_t err_cap)
+{
+    return sched_compile_text_opts(text, len, out, err, err_cap, SCHED_COMPILE_LEGACY);
 }
