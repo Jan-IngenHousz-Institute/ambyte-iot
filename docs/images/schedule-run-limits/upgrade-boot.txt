@@ -1,0 +1,46 @@
+--- pass2-stock.log
+  47  I (809) app_init: App version:      2f97061
+  49  I (809) app_init: ELF file SHA256:  c6a35d1f6...
+ 551  schedule.yaml.new: valid
+ 553  ambyte>  schedule commit efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895 wasp-upgrade 0.0.1-draft 2f97061
+ 557  W (46519) script_upd: staged 8918 bytes, sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+ 561  W (46719) script_upd: schedule.yaml replaced from serial push (8918 bytes) + runner restarted; previous kept as /littlefs/schedule.yaml.bak
+ 562  I (46729) sched_runner: running 'wasp-bench' (12 jobs, source INSTALLED, sha256 efe947acae37…)
+ 566  schedule: RUNNING  source=INSTALLED
+ 567    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+ 581    long_probe       -                         0     0     0      0        0
+
+--- pass2-fixed.log
+   1  ESP-ROM:esp32s3-20210327
+   3  rst:0x15 (USB_UART_CHIP_RESET),boot:0x2b (SPI_FAST_FLASH_BOOT)
+  47  I (809) app_init: App version:      2f97061-dirty
+  49  I (809) app_init: ELF file SHA256:  6d026fa82...
+ 210  W (16020) sched_runner: running installed /littlefs/schedule.yaml despite new install rule: 225:5: protocol 'LONG' can need 86548 B per trace; the limit is 63000 B incl. NUL. Try fewer pulses or subsampling 0 or 2
+ 216  I (16050) sched_runner: running 'wasp-bench' (12 jobs, source INSTALLED, sha256 efe947acae37…)
+ 217  I (16050) sched_runner: schedule started; sunrise=08:48 sunset=16:29
+ 236  schedule status
+ 237  schedule: RUNNING  source=INSTALLED
+ 238    sha256=efe947acae37df5351755030eb27261e1dc84018ea9a13d1e365020744aa1895
+ 239    id=urn:jii:schedule:wasp-bench version=0.0.1-draft workbook=- name=wasp-bench
+ 240    job              next due (UTC)         runs  fail  skip streak  last ms
+ 241    flash_control    2026-12-19 10:00:00       0     0     0      0        0
+ 242    wasp_250         2026-12-19 09:10:00       0     0     0      0        0
+ 243    wasp_1000        2026-12-19 09:20:00       0     0     0      0        0
+ 244    wasp_duo         2026-12-19 09:30:00       0     0     0      0        0
+ 245    wasp_500         2026-12-19 09:40:00       0     0     0      0        0
+ 246    wasp_2000        2026-12-19 09:50:00       0     0     0      0        0
+ 247    steady_state     2026-12-19 09:04:00       0     0     0      0        0
+ 248    spectra          2026-12-19 09:05:00       0     0     0      0        0
+ 249    dark_edge        2026-12-19 15:59:10       0     0     0      0        0
+ 250    dark_wasp        2026-12-19 16:09:10       0     0     0      0        0
+ 251    health           2026-12-19 15:44:10       1     0     0      0      842
+ 252    long_probe       -                         0     0     0      0        0
+ 296  W (51170) sched_act: AMBIT1 3C:DC:75:0E:02:B8 fw 1.5.0: holding measurement until its firmware is checked against the SD target
+ 298  W (51170) sched_act: AMBIT3 3C:DC:75:0D:FD:20 fw 1.5.0: holding measurement until its firmware is checked against the SD target
+ 299  W (51180) sched_runner: steady_state: step ambit/trace failed: ESP_FAIL: no AMBIT responded (streak 1, next log at 300)
+ 301  I (51230) ambit_ota: attach: AMBIT1 3C:DC:75:0E:02:B8 fw 1.5.0 cleared (newer than target)
+ 310  I (111230) ambit_ota: attach: AMBIT3 3C:DC:75:0D:FD:20 fw 1.5.0 cleared (newer than target)
+ 313  I (157660) sched_act: SS ch0: 45 points, -253.3C, stored 326811 (46s after trigger, est 45s)
+ 315  I (157660) sched_runner: steady_state: recovered after 1 consecutive failures
+ 342  I (217610) sched_act: SS ch0: 45 points, -253.0C, stored 326814 (46s after trigger, est 45s)
+ 348  I (218050) sched_act: SS ch2: 45 points, -0.0C, stored 326815 (45s after trigger, est 45s)

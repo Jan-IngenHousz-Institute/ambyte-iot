@@ -1,0 +1,12 @@
+--- pass2-fixed.log
+1737  I (362590) sched_runner: running 'wasp-bench' (11 jobs, source INSTALLED, sha256 67a09d7f5480…)
+1758  schedule release: sha256=67a09d7f5480a13a785f34213c973c981b01ca8c34b559070c5dec1014e79715 version=0.0.1-draft built_against_fw=2f97061-dirty installed_on_fw=2f97061-dirty verified=true running=true
+1831  schedule run wasp_500
+1832  dispatched wasp_500
+1849  I (524190) sched_act: wasp_500: spectra ch0: PAR=0.10 (cmd35) id=326836
+1856  I (524950) sched_act: wasp_500: spectra ch2: PAR=0.01 (cmd35) id=326837
+1864  I (540870) sched_act: wasp ch0: 320 points, -253.0C, stored 326838 (15s after trigger, est 14s)
+1871  I (541730) sched_act: wasp ch2: 320 points, -0.0C, stored 326839 (15s after trigger, est 14s)
+1880  schedule: RUNNING  source=INSTALLED
+1881    sha256=67a09d7f5480a13a785f34213c973c981b01ca8c34b559070c5dec1014e79715
+1888    wasp_500         2026-12-19 09:40:00       1     0     0      0    18146
